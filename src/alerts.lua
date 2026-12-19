@@ -71,6 +71,22 @@ local function escHigh()  return ZD.Profiles.setting("alertEsc") end
 
 local GOV_FAULT = { ["THR-OFF"] = true, ["LOST-HS"] = true, AUTOROT = true }
 
+-- A throttle cut the pilot made on purpose. With the hold switch on, THR-OFF
+-- and AUTOROT are the switch doing its job, and the head coasting down
+-- afterwards is no longer proof enough to be called "stopped" - so hold is
+-- not granted yet (State.rotorStopped) and the governor alarm would buzz at
+-- every landing until it was. LOST-HS stays an alarm whatever the switch says:
+-- that one the pilot did not cause.
+local GOV_CUT = { ["THR-OFF"] = true, AUTOROT = true }
+
+local function govFault()
+  if not State.valid("governor") then return false end
+  local g = State.governorText()
+  if GOV_FAULT[g] ~= true then return false end
+  if State.holdSwitch and GOV_CUT[g] then return false end
+  return true
+end
+
 local DEFS = {
   {
     -- The main pack has gone and the flight controller is running on whatever
@@ -175,13 +191,8 @@ local DEFS = {
     id = "governor",
     -- No number to read out: the state is the message, and the pilot has
     -- rather more urgent things to do than listen to a word.
-    test  = function()
-      return State.valid("governor") and GOV_FAULT[State.governorText()] == true
-    end,
-    clear = function()
-      return not State.valid("governor")
-             or GOV_FAULT[State.governorText()] ~= true
-    end,
+    test  = function() return govFault() end,
+    clear = function() return not govFault() end,
     repeatAfter = 10,
     haptic = { 40, 60, 3 },
     tone = { 260, 200, 40 },

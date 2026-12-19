@@ -366,6 +366,78 @@ function State.governorText()
 end
 
 --------------------------------------------------------------------------
+-- Hold
+--------------------------------------------------------------------------
+
+-- The hold switch silences the alerts, freezes the session extremes and stops
+-- the flight timer. All three are right for a pilot parked on the bench with
+-- the model powered, and all three are wrong in the air - where a switch
+-- knocked on the way past, or one mapped round the wrong way, used to do
+-- exactly the same thing in silence. So the switch is a request, and the
+-- aircraft has to agree that the rotor has stopped before it is granted.
+--
+-- Any one of these is proof, in this order:
+--   headspeed  read and below the spin-down threshold. When it is read it is
+--              the whole answer: a coasting head is a turning head, whatever
+--              the governor or the arm flags say about the motor.
+--   governor   OFF or IDLE, when there is no headspeed. Not THR-OFF or
+--              AUTOROT: those are a throttle cut with the head still turning,
+--              which is an autorotation, not a parked aircraft.
+--   arm flags  the flight controller itself says it is disarmed, when there
+--              is neither of the above.
+-- No evidence at all is not proof. That costs a setup with none of the three
+-- its hold switch, which the strip says ("HOLD IGNORED: NO ROTOR DATA") rather
+-- than leaving the pilot to find out with a pack on the bench.
+local GOV_PARKED = { OFF = true, IDLE = true }
+
+-- Returns stopped, reason. reason names what decided it, or why nothing could.
+function State.rotorStopped()
+  local hs, hsOk = State.get("headspeed")
+  if hsOk then
+    local _, spinDown = ZD.Profiles.spin()
+    return hs < (spinDown or State.SPIN_DOWN), "headspeed"
+  end
+  if State.valid("governor") then
+    return GOV_PARKED[State.governorText()] == true, "governor"
+  end
+  if State.armSource == "telemetry" then
+    return not State.armed, "arm flags"
+  end
+  -- Nothing powered at all: there is no alarm to silence and no reading to
+  -- freeze, and "no rotor data" in the strip of a radio sitting on its own
+  -- would be a message about nothing.
+  if not (State.valid("packVoltage") or State.valid("cellVoltage")
+          or State.valid("current") or State.valid("batteryPercent")) then
+    return true, "no telemetry"
+  end
+  return false, "no rotor data"
+end
+
+-- Exposed for the alert engine, which lets the hold switch keep the one alarm
+-- it causes itself quiet even while the rotor is still turning.
+State.holdSwitch  = false
+-- nil, or why the switch is on and hold is not: "rotor turning" or
+-- "no rotor data". Shown in the strip.
+State.holdRefused = nil
+
+local function applyHold(requested)
+  State.holdSwitch = requested
+  if not requested then
+    State.holdActive, State.holdRefused = false, nil
+    return
+  end
+  local stopped, why = State.rotorStopped()
+  State.holdActive = stopped
+  if stopped then
+    State.holdRefused = nil
+  elseif why == "no rotor data" then
+    State.holdRefused = why
+  else
+    State.holdRefused = "rotor turning"
+  end
+end
+
+--------------------------------------------------------------------------
 -- Arm detection
 --------------------------------------------------------------------------
 
@@ -720,7 +792,10 @@ function State.service(now, opts)
   State.lastServiceTick = now
 
   opts = opts or {}
-  State.holdActive = opts.hold == true
+  -- Judged on the previous pass's readings, which are at most 100 ms old:
+  -- this pass's have not been taken yet, and the decision has to be made
+  -- before they are, because it decides whether they reach the extremes.
+  applyHold(opts.hold == true)
 
   -- A probe walks every sensor on the radio and a sampling pass reads every
   -- role, and together they were the heaviest frames this widget made - over

@@ -1,10 +1,10 @@
 -- ZelionDash - RC helicopter telemetry dashboard for EdgeTX
--- Version 1.16.0
+-- Version 1.17.0
 --
 -- GENERATED FILE - do not edit.
 -- Built from src/*.lua by tools/build.lua. Edit the sources and rebuild.
 
-local ZD = { VERSION = "1.16.0" }
+local ZD = { VERSION = "1.17.0" }
 
 
 do
@@ -743,6 +743,7 @@ Roles.order = {
 "current", "capacity", "power",
 "becVoltage", "escTemperature", "mcuTemperature",
 "governor", "armFlags", "throttle", "batteryProfile",
+"pidProfile", "rateProfile", "armDisable",
 "escSignature", "escStatus",
 "linkQuality", "rssi1", "rssi2",
 "txVoltage", "flightMode",
@@ -852,6 +853,29 @@ batteryProfile = {
 label = "Battery profile",
 names = { "BAT#", "Bat#", "Prof" },
 min = 0, max = 99, int = true, slow = true,
+},
+
+
+
+
+
+pidProfile = {
+label = "PID profile",
+names = { "PID#", "Pid#" },
+min = 1, max = 6, int = true, slow = true,
+},
+rateProfile = {
+label = "Rate profile",
+names = { "RTE#", "Rte#" },
+min = 1, max = 6, int = true, slow = true,
+},
+
+
+
+armDisable = {
+label = "Arming blocks",
+names = { "ARMD", "Armd" },
+min = 0, max = 4294967295, int = true, slow = true,
 },
 
 linkQuality = {
@@ -2674,6 +2698,78 @@ end
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+local GOV_PARKED = { OFF = true, IDLE = true }
+
+
+function State.rotorStopped()
+local hs, hsOk = State.get("headspeed")
+if hsOk then
+local _, spinDown = ZD.Profiles.spin()
+return hs < (spinDown or State.SPIN_DOWN), "headspeed"
+end
+if State.valid("governor") then
+return GOV_PARKED[State.governorText()] == true, "governor"
+end
+if State.armSource == "telemetry" then
+return not State.armed, "arm flags"
+end
+
+
+
+if not (State.valid("packVoltage") or State.valid("cellVoltage")
+or State.valid("current") or State.valid("batteryPercent")) then
+return true, "no telemetry"
+end
+return false, "no rotor data"
+end
+
+
+
+State.holdSwitch  = false
+
+
+State.holdRefused = nil
+
+local function applyHold(requested)
+State.holdSwitch = requested
+if not requested then
+State.holdActive, State.holdRefused = false, nil
+return
+end
+local stopped, why = State.rotorStopped()
+State.holdActive = stopped
+if stopped then
+State.holdRefused = nil
+elseif why == "no rotor data" then
+State.holdRefused = why
+else
+State.holdRefused = "rotor turning"
+end
+end
+
+
+
+
+
+
+
+
 local function armedFromFlags(flags)
 if flags == nil then return nil end
 return (math.floor(flags) % 2) == 1
@@ -3022,7 +3118,10 @@ local lastTick = State.lastServiceTick
 State.lastServiceTick = now
 
 opts = opts or {}
-State.holdActive = opts.hold == true
+
+
+
+applyHold(opts.hold == true)
 
 
 
@@ -3221,6 +3320,174 @@ local factory = (function()
 
 
 
+return function(ZD)
+
+local Host  = ZD.Host
+local State = ZD.State
+local RF2   = ZD.RF2
+
+local Arming = {}
+ZD.Arming = Arming
+
+
+
+
+
+Arming.NAMES = {
+[0] = "NOGYRO", "FAILSAFE", "RXLOSS", "BADRX", "BOXFAILSAFE", "GOVERNOR",
+"RPM SIGNAL", "THROTTLE", "ANGLE", "BOOTGRACE", "NOPREARM", "LOAD",
+"CALIB", "CLI", "CMS", "BST", "MSP", "PARALYZE", "GPS", "RESCUE SW",
+"RPMFILTER", "REBOOT REQD", "DSHOT BBANG", "NO ACC CAL", "MOTOR PROTO",
+"OVERRIDE",
+}
+Arming.ARMSWITCH_BIT = 26
+
+Arming.POLL      = Host.seconds(1)
+Arming.TIMEOUT   = Host.seconds(3)
+Arming.STALE     = Host.seconds(3)
+Arming.MSP_STATUS = 101
+
+Arming.text  = nil
+Arming.flags = nil
+Arming.source = nil
+
+local pending, sentAt, readAt = false, nil, nil
+local api, apiFor = nil, nil
+
+
+
+
+local function bit(v, n)
+return math.floor(v / 2 ^ n) % 2 == 1
+end
+
+
+function Arming.describe(flags)
+flags = tonumber(flags)
+if not flags or flags <= 0 then return nil end
+if not bit(flags, Arming.ARMSWITCH_BIT) then return nil end
+local reasons, n = {}, 0
+for i = 0, Arming.ARMSWITCH_BIT - 1 do
+if bit(flags, i) then
+n = n + 1
+if n <= 2 then reasons[n] = Arming.NAMES[i] or ("BIT " .. i) end
+end
+end
+if n == 0 then
+
+
+return "NO ARM: SWITCH ARM OFF AND ON"
+end
+local t = "NO ARM: " .. table.concat(reasons, ", ")
+if n > 2 then t = t .. " +" .. (n - 2) end
+return t
+end
+
+local function rf2Queue(rf2)
+local q = rf2 and rf2.mspQueue
+if type(q) ~= "table" or type(q.isProcessed) ~= "function" then return nil end
+return q
+end
+
+local function onStatus(_, status)
+pending = false
+local f = type(status) == "table" and tonumber(status.armingDisableFlags)
+if f then
+Arming.flags, Arming.source, readAt = f, "rf tool", Host.now()
+end
+end
+
+
+local function requestStatus(now)
+local rf2 = rawget(_G, "rf2")
+if type(rf2) ~= "table" or type(rf2.useApi) ~= "function" then return false end
+local q = rf2Queue(rf2)
+if not q then return false end
+local ok, idle = pcall(q.isProcessed, q)
+if not ok or not idle then return false end
+
+
+if apiFor ~= rf2 then
+local okApi, mod = pcall(rf2.useApi, "mspStatus")
+api, apiFor = (okApi and type(mod) == "table") and mod or nil, rf2
+end
+if not api or type(api.getStatus) ~= "function" then return false end
+pending, sentAt = true, now
+if not pcall(api.getStatus, onStatus, nil) then
+pending = false
+return false
+end
+return true
+end
+
+local function clear()
+Arming.text, Arming.flags, Arming.source = nil, nil, nil
+readAt = nil
+end
+
+function Arming.service(now)
+now = now or Host.now()
+
+if State.armed then
+clear()
+return
+end
+
+local f, ok = State.get("armDisable")
+if ok then
+Arming.flags, Arming.source, readAt = f, "telemetry", now
+else
+if pending and sentAt and (now - sentAt) >= Arming.TIMEOUT then
+pending = false
+end
+if RF2.connected == true and not pending
+and (sentAt == nil or (now - sentAt) >= Arming.POLL) then
+requestStatus(now)
+end
+if readAt and (now - readAt) >= Arming.STALE then clear() end
+end
+
+Arming.text = Arming.describe(Arming.flags)
+end
+
+function Arming.reset()
+clear()
+pending, sentAt = false, nil
+api, apiFor = nil, nil
+end
+
+return Arming
+
+end
+
+end)()
+factory(ZD)
+end
+
+
+do
+local factory = (function()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -3272,6 +3539,22 @@ local function cellLow()  return Config.setting("alertCell") end
 local function escHigh()  return ZD.Profiles.setting("alertEsc") end
 
 local GOV_FAULT = { ["THR-OFF"] = true, ["LOST-HS"] = true, AUTOROT = true }
+
+
+
+
+
+
+
+local GOV_CUT = { ["THR-OFF"] = true, AUTOROT = true }
+
+local function govFault()
+if not State.valid("governor") then return false end
+local g = State.governorText()
+if GOV_FAULT[g] ~= true then return false end
+if State.holdSwitch and GOV_CUT[g] then return false end
+return true
+end
 
 local DEFS = {
 {
@@ -3377,13 +3660,8 @@ end,
 id = "governor",
 
 
-test  = function()
-return State.valid("governor") and GOV_FAULT[State.governorText()] == true
-end,
-clear = function()
-return not State.valid("governor")
-or GOV_FAULT[State.governorText()] ~= true
-end,
+test  = function() return govFault() end,
+clear = function() return not govFault() end,
 repeatAfter = 10,
 haptic = { 40, 60, 3 },
 tone = { 260, 200, 40 },
@@ -4649,6 +4927,38 @@ end
 
 
 
+
+FlightLog.recap = nil
+
+function FlightLog.recapNow()
+local ok, dt = pcall(Host.dateTime)
+local t = (ok and type(dt) == "table") and dt or {}
+return {
+clock   = string.format("%02d:%02d", clockPart(t, "hour", 0),
+clockPart(t, "min", 0)),
+seconds = State.flightSeconds,
+pack    = State.pack,
+rpm     = State.max("headspeed"),
+tail    = State.max("tailSpeed"),
+cell    = State.min("cellVoltage"),
+volts   = State.min("packVoltage"),
+amps    = State.max("current"),
+avgAmps = State.avgCurrent(),
+watts   = State.max("power"),
+esc     = State.max("escTemperature"),
+mah     = State.max("capacity"),
+pct     = State.valid("batteryPercent") and State.num("batteryPercent")
+or nil,
+bec     = State.min("becVoltage"),
+lq      = State.min("linkQuality"),
+ir      = ZD.PackHealth and ZD.PackHealth.milliohms or nil,
+}
+end
+
+
+
+
+
 local function restedTail(settled)
 
 
@@ -5306,6 +5616,11 @@ return false
 end
 pending, pendingSince = line, now
 nextBeep = now + FlightLog.HOLD_BEEP
+
+
+
+local okRecap, recap = pcall(FlightLog.recapNow)
+FlightLog.recap = okRecap and recap or nil
 FlightLog.pending = true
 return false
 end
@@ -5364,6 +5679,7 @@ pending, pendingSince, nextBeep = nil, nil, nil
 FlightLog.pending = false
 FlightLog.written, FlightLog.skipped = 0, 0
 FlightLog.lastWrite, FlightLog.lastError = nil, nil
+FlightLog.recap = nil
 FlightLog.FALLBACK = nil
 
 FlightLog.inFile = nil
@@ -6200,12 +6516,18 @@ local roomy = L.class == "roomy"
 local nameW = roomy and 260 or 150
 V.modelName = label(L.c.pad, L.top.y + (roomy and 5 or 4), nameW, "",
 F.tiny, Theme.ink)
-local timerX = L.c.pad + nameW + 10
+
+
+local timerW = roomy and 110 or 90
+local timerX = math.floor((L.w - timerW) / 2)
 V.timer = label(timerX, L.top.y + math.floor((L.c.topH - fh(F.small)) / 2),
-L.w - timerX * 2, "", F.small, Theme.ink, ALIGN_CENTER)
+timerW, "", F.small, Theme.ink, ALIGN_CENTER)
 
 
 local barsX = L.w - L.c.pad - (L.class == "roomy" and 200 or 128)
+local bankX = timerX + timerW + 4
+V.banks = label(bankX, L.top.y + (roomy and 5 or 4), barsX - 8 - bankX, "",
+F.tiny, Theme.steel, ALIGN_RIGHT)
 local step  = L.class == "roomy" and 10 or 8
 local unit  = L.class == "roomy" and 6 or 5
 local baseY = L.class == "roomy" and 30 or 22
@@ -6781,8 +7103,25 @@ end
 return t
 end
 
+
+
+
+local function banksText(pid, rate)
+if L.class == "roomy" then
+return string.format("PID %d / RTE %d", pid, rate)
+end
+return string.format("P%d / R%d", pid, rate)
+end
+
 local function updateTopBar()
 setText(V.modelName, RF2.craftName or State.modelName or Host.modelName())
+local pid, pidOk = State.get("pidProfile")
+local rate, rateOk = State.get("rateProfile")
+if pidOk and rateOk then
+setLazy(V.banks, math.floor(pid), math.floor(rate), banksText)
+else
+setText(V.banks, "")
+end
 
 setLazy(V.timer, math.floor(State.flightSeconds or 0), nil, clockText)
 
@@ -6987,6 +7326,24 @@ return
 end
 
 
+
+
+if State.holdRefused then
+setText(V.tagline, "")
+setTextColor(V.link, "HOLD IGNORED: " .. string.upper(State.holdRefused),
+Theme.warn)
+return
+end
+
+
+local Arming = ZD.Arming
+if Arming and Arming.text and not State.armed then
+setText(V.tagline, "")
+setTextColor(V.link, Arming.text, Theme.warn)
+return
+end
+
+
 setText(V.tagline, showIr and "" or "NO HYPE / JUST VOLTAGE / REAL POWER")
 if RF2.available() then
 if State.linkConnected == false then
@@ -7075,6 +7432,7 @@ end
 local SOURCE = flag("SOURCE", 1)
 local BOOL   = flag("BOOL", 2)
 local VALUE  = flag("VALUE", 0)
+local CHOICE = flag("CHOICE", 10)
 local SMLSIZE, BOLD, RIGHT = flag("SMLSIZE", 0), flag("BOLD", 0), flag("RIGHT", 0)
 
 Widget.showSensors = false
@@ -7437,7 +7795,7 @@ end
 local function flightLogRows()
 local where, verdict = FlightLog.status()
 if FlightLog.waiting() then
-where = "HOLDING a landing for its rested voltage"
+where = "HOLDING - keep power on"
 verdict = "wait for beep"
 end
 local logRow = {
@@ -7491,6 +7849,64 @@ end
 
 
 
+
+
+
+local recapCache, recapFor = nil, nil
+
+local function fmt(pattern, ...)
+for i = 1, select("#", ...) do
+if select(i, ...) == nil then return nil end
+end
+return string.format(pattern, ...)
+end
+
+local function recapRows()
+local r = FlightLog.recap
+if not r then return nil end
+if recapFor == r then return recapCache end
+
+local rows = {}
+local function line(label, sensor, value)
+if value then
+rows[#rows + 1] = { label = label, sensor = sensor, value = value,
+status = "ok" }
+end
+end
+local secs = math.floor(tonumber(r.seconds) or 0)
+rows[1] = {
+label = "-- LAST FLIGHT --",
+sensor = "landed " .. r.clock
+.. (r.pack and ("  pack " .. math.floor(r.pack)) or ""),
+value = string.format("%d:%02d", math.floor(secs / 60), secs % 60),
+status = "ok", important = true,
+}
+local function int(x) return x and math.floor(x + 0.5) or nil end
+line("  headspeed", r.tail and "max, tail max" or "max",
+r.tail and fmt("%d / %d", int(r.rpm), int(r.tail))
+or fmt("%d rpm", int(r.rpm)))
+line("  battery", "lowest cell / pack",
+r.volts and fmt("%.2f / %.1f V", r.cell, r.volts) or fmt("%.2f V", r.cell))
+line("  current", r.avgAmps and "max / average" or "max",
+r.avgAmps and fmt("%.0f / %.0f A", r.amps, r.avgAmps)
+or fmt("%.0f A", r.amps))
+line("  power", "max", r.watts and (r.watts >= 1000
+and string.format("%.1f kW", r.watts / 1000)
+or string.format("%d W", math.floor(r.watts + 0.5))))
+line("  ESC", "hottest", fmt("%d °C", int(r.esc)))
+line("  used", r.pct and "capacity, left at landing" or "capacity",
+r.pct and fmt("%d mAh  %d%%", int(r.mah), int(r.pct))
+or fmt("%d mAh", int(r.mah)))
+line("  BEC", "lowest", fmt("%.2f V", r.bec))
+line("  link", "worst LQ", fmt("%d", int(r.lq)))
+line("  pack IR", "per cell", fmt("%.1f mOhm", r.ir))
+
+recapCache, recapFor = rows, r
+return rows
+end
+
+
+
 local function footerNote()
 if #Config.problems > 0 then
 return "cfg: " .. Config.problems[1], true
@@ -7514,6 +7930,7 @@ local rfRow, statsRow = rfToolRows()
 local logRow, flightRow = flightLogRows()
 add(rfRow); add(statsRow); add(configRow()); add(profileRow()); add(escRow())
 add(packRow()); add(alertsRow()); add(logRow); add(flightRow)
+for _, r in ipairs(recapRows() or {}) do add(r) end
 
 
 
@@ -7670,7 +8087,9 @@ widget.options = options
 Widget.showSensors = (options and options.SensorMap == 1) or false
 Alerts.enabled = not (options and options.Alerts == 0)
 FlightLog.enabled = not (options and options.FlightLog == 0)
-Profiles.set(options and options.Profile)
+
+local prof = tonumber(options and options.Profile)
+Profiles.set(prof and prof >= 1 and (prof - 1) or Profiles.AUTO)
 local t = tonumber(options and options.TimeTimer) or 0
 
 
@@ -7775,6 +8194,9 @@ pcall(FlightTime.service, now)
 pcall(PackHealth.service, now)
 pcall(FlightTime.driveTimer)
 pcall(FlightLog.service, now)
+
+
+if sampled == true then pcall(ZD.Arming.service, now) end
 ensureScreen(widget)
 
 if Widget.showSensors then
@@ -7856,7 +8278,12 @@ Widget.options = {
 
 
 
-{ "Profile",    VALUE,  0, 0, 2 },
+
+
+
+
+
+{ "Profile",    CHOICE, 1, { "Auto", "Rotorflight", "OMPHOBBY OSF03" } },
 
 
 

@@ -1,52 +1,55 @@
-A lighter widget. Nothing on the screen changes, nothing in the flight log
-changes, and every feature from 1.15.0 is still there: the IR line, the landing
-band, the link fix, the log safety from 1.14.1 and the SCREEN diagnostic.
+Five additions, each one an idea from comparing ZelionDash with Kyle Stacy's
+KSE Dashboards. Ideas only — no code was copied. Everything from 1.16.0 is still
+there.
 
-## Less for the radio to load
+## The Hold Switch wants proof the rotor has stopped
 
-`main.lua` is 130 KB instead of 306 KB. The comments that explain the code live
-in the source on GitHub; the radio threw them away when it compiled the file
-anyway, after reading every byte of them off the card. The build checks that the
-shipped file compiles to exactly the same program as the commented one before it
-will write it.
+Before, flicking the hold switch silenced every alarm and froze the MIN/MAX
+figures, even in the air. Now the hold is only granted when the rotor is shown
+to be stopped: headspeed below the flying threshold, or failing that the
+governor at OFF or IDLE, or failing that the flight controller's ARM flag.
+Refused, the bottom strip says why: `HOLD IGNORED: ROTOR TURNING` or
+`HOLD IGNORED: NO ROTOR DATA`. A model with no telemetry at all still gets the
+hold.
 
-## Less work per frame
+With the hold switch on, `THR-OFF` and `AUTOROT` no longer sound the governor
+alert, since they are what a deliberate cut looks like. `LOST-HS` still does.
 
-Measured on a desktop copy of the radio's Lua, with a real config, a 200-flight
-log and a 44-sensor model, against EdgeTX's limit of 20,000 instructions for
-one widget call:
+## Last-flight recap
 
-| | 1.15.0 | 1.16.0 |
-|---|---|---|
-| Average frame in flight | 3,560 | 2,670 |
-| Heaviest frame in flight | 9,900 | 6,100 |
-| Heaviest frame just after the screen is built | 10,750 | 6,400 |
-| Typical frame on the ground | 1,750 | 500 |
-| Opening the sensor map | 12,500 | 12,500 |
+After a landing the sensor map lists the flight under `-- LAST FLIGHT --`:
+time, pack, headspeed and tail max, lowest cell and pack, peak and average
+amps, peak watts, hottest ESC, mAh and % left, lowest BEC, worst LQ and IR. It
+stays until the next landing.
 
-How:
+## PID and rate banks in the header
 
-- **The sensor search and the sensor reading no longer share a frame.** The
-  search for new sensors runs once a second at power-on, then every 15 seconds,
-  and it used to land on top of a full reading of every sensor.
-- **The screen is redrawn only when something new arrived.** Readings come in
-  every 100 ms and the radio refreshes every 50 ms, so every other redraw was
-  drawing the same screen again.
-- **Six slow-moving readings are taken every half second instead of every
-  100 ms:** ESC and MCU temperature, transmitter battery, cell count, ESC
-  vendor and battery profile. Voltage, current, headspeed, BEC, arm state, ESC
-  faults, link quality and RSSI are still read every time.
+`PID 2 / RTE 1` beside the timer (`P2 / R1` on a TX15), from Rotorflight
+sensors `PID#` (95) and `RTE#` (96). Turn them on in Rotorflight's telemetry
+sensor list if your model does not already send them.
 
-What you might notice: an ESC temperature can show up to half a second later
-than before. Nothing else.
+## Profile is a drop-down
 
-Screen speed (frames per second) is set by EdgeTX, not by the widget, so don't
-expect it to change. What changes is how much of the radio's time the widget
-uses.
+Auto / Rotorflight / OMPHOBBY OSF03 by name, instead of 0 / 1 / 2.
+**After upgrading, the Profile setting reads Auto once.** If you had set it by
+hand, set it again.
+
+## Why it will not arm
+
+With the arm switch on and the flight controller refusing, the bottom strip
+names the reason, e.g. `NO ARM: THROTTLE, GOVERNOR`. It reads Rotorflight's
+`ARMD` sensor (91) when the model sends it, or asks RF Tool once a second while
+disarmed if it is installed.
+
+## Also
+
+- The sensor map's waiting line during the 45-second landing hold is now
+  `HOLDING - keep power on`, short enough not to be cut off.
+- The timer in the header is centred in a fixed box.
 
 ## Install
 
-`ZelionDash-1.16.0.zip`, `WIDGETS` folder onto the card, **delete `main.luac`**.
+`ZelionDash-1.17.0.zip`, `WIDGETS` folder onto the card, **delete `main.luac`**.
 
 `sensors.cfg` is yours and is never shipped; the reference config is in the zip
 as `sensors.cfg.example`.

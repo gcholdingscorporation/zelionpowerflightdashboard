@@ -34,6 +34,7 @@ if kind ~= "empty" then
     {"Bat%", 13, 68},   {"Curr", 2, 42},   {"Tesc", 11, 71},
     {"Vbec", 1, 8.1},   {"Gov", nil, 4},   {"Capa", 14, 1240},
     {"RQly", 12, 92},   {"Tx", 1, 7.9},    {"Cels", nil, 12},
+    {"PID#", nil, 2},   {"RTE#", nil, 1},
   }) do
     Mock.addSensor(s[1], s[2], s[3])
   end

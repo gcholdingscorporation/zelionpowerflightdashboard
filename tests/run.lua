@@ -17,6 +17,7 @@ local SUITES = {
   "test_packhealth",
   "test_escfault",
   "test_rf2",
+  "test_arming",
   "test_layout",
   "test_dashboard",
   "test_build",

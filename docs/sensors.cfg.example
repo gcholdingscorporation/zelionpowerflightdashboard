@@ -92,6 +92,9 @@
 # --- flight controller ---
 # governor         = Gov
 # armFlags         = ARM
+# armDisable       = ARMD
+# pidProfile       = PID#
+# rateProfile      = RTE#
 # throttle         = Thr      (or "off" - see above, ExpressLRS has no Thr)
 # flightMode       = FM
 

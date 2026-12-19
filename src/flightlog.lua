@@ -367,6 +367,38 @@ function FlightLog.record()
   }, ",")
 end
 
+-- The last flight's figures, kept as numbers for the sensor map's recap
+-- block. Nothing here is written anywhere: the CSV row is the record, and
+-- this is the same flight read back on the radio without pulling the card.
+-- It adds what the row does not carry - peak watts, the lowest BEC and the
+-- fastest tail - because those are the figures a landing check asks about.
+FlightLog.recap = nil
+
+function FlightLog.recapNow()
+  local ok, dt = pcall(Host.dateTime)
+  local t = (ok and type(dt) == "table") and dt or {}
+  return {
+    clock   = string.format("%02d:%02d", clockPart(t, "hour", 0),
+                            clockPart(t, "min", 0)),
+    seconds = State.flightSeconds,
+    pack    = State.pack,
+    rpm     = State.max("headspeed"),
+    tail    = State.max("tailSpeed"),
+    cell    = State.min("cellVoltage"),
+    volts   = State.min("packVoltage"),
+    amps    = State.max("current"),
+    avgAmps = State.avgCurrent(),
+    watts   = State.max("power"),
+    esc     = State.max("escTemperature"),
+    mah     = State.max("capacity"),
+    pct     = State.valid("batteryPercent") and State.num("batteryPercent")
+              or nil,
+    bec     = State.min("becVoltage"),
+    lq      = State.min("linkQuality"),
+    ir      = ZD.PackHealth and ZD.PackHealth.milliohms or nil,
+  }
+end
+
 -- The rested pair, appended to a record formatted at the landing. Separate
 -- from FlightLog.record because they are the only two figures on the row that
 -- are not known when the flight ends: a pack straight off a hard flight reads
@@ -1028,6 +1060,11 @@ function FlightLog.service(now)
     end
     pending, pendingSince = line, now
     nextBeep = now + FlightLog.HOLD_BEEP
+    -- The recap the sensor map shows until the next flight lands. Taken here
+    -- for the same reason as the row: the extremes are gone at the next arm.
+    -- A failure costs the recap and never the row, which is already safe.
+    local okRecap, recap = pcall(FlightLog.recapNow)
+    FlightLog.recap = okRecap and recap or nil
     FlightLog.pending = true
     return false
   end
@@ -1086,6 +1123,7 @@ function FlightLog.reset()
   FlightLog.pending = false
   FlightLog.written, FlightLog.skipped = 0, 0
   FlightLog.lastWrite, FlightLog.lastError = nil, nil
+  FlightLog.recap = nil
   FlightLog.FALLBACK = nil
   -- The path can move with the fallback, so the count belongs to the old one.
   FlightLog.inFile = nil

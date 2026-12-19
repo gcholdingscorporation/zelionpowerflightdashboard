@@ -1343,4 +1343,47 @@ H.test("the write flags a pack reading higher than its own history", function()
        "got " .. tostring(ZD.PackHealth.landed.mohm))
 end)
 
+
+H.group("flightlog: the last-flight recap")
+
+H.test("a landing keeps the flight's figures for the recap", function()
+  local ZD = fresh(function()
+    loaded()
+    Mock.addSensor("Watt", 3, 0)
+    Mock.addSensor("Vbec", 1, 8.2)
+  end)
+  H.eq(ZD.FlightLog.recap, nil, "nothing before a flight")
+  Mock.setSensor("Hspd", 2150); Mock.setSensor("Curr", 96)
+  Mock.setSensor("Watt", 4300); Mock.setSensor("Vbec", 7.9)
+  run(ZD, 30)
+  land(ZD)
+  local r = ZD.FlightLog.recap
+  H.truthy(r, "a recap after the landing")
+  H.eq(r.clock, "14:32")
+  H.eq(r.rpm, 2150)
+  H.eq(r.amps, 96)
+  H.eq(r.watts, 4300, "peak watts, which the log row does not carry")
+  H.truthy(math.abs(r.bec - 7.9) < 0.01, "lowest BEC, nor this")
+  H.truthy(r.seconds >= 29, "the flight time, got " .. tostring(r.seconds))
+end)
+
+H.test("the recap survives the next arm and is replaced at the next landing", function()
+  local ZD = fresh(loaded)
+  Mock.setSensor("Hspd", 2150); run(ZD, 30); land(ZD)
+  local first = ZD.FlightLog.recap
+  Mock.setSensor("Hspd", 1700); run(ZD, 5)
+  H.eq(ZD.FlightLog.recap, first, "still the last flight while flying")
+  run(ZD, 25); land(ZD)
+  H.truthy(ZD.FlightLog.recap ~= first, "a new landing, a new recap")
+  H.eq(ZD.FlightLog.recap.rpm, 1700)
+end)
+
+H.test("a flight too short to log leaves the old recap alone", function()
+  local ZD = fresh(loaded)
+  Mock.setSensor("Hspd", 2150); run(ZD, 30); land(ZD)
+  local first = ZD.FlightLog.recap
+  Mock.setSensor("Hspd", 1850); run(ZD, 3); land(ZD)
+  H.eq(ZD.FlightLog.recap, first, "a hop is not a flight")
+end)
+
 end

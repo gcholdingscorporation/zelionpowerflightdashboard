@@ -41,6 +41,7 @@ end
 local SOURCE = flag("SOURCE", 1)
 local BOOL   = flag("BOOL", 2)
 local VALUE  = flag("VALUE", 0)
+local CHOICE = flag("CHOICE", 10)
 local SMLSIZE, BOLD, RIGHT = flag("SMLSIZE", 0), flag("BOLD", 0), flag("RIGHT", 0)
 
 Widget.showSensors = false
@@ -403,7 +404,7 @@ end
 local function flightLogRows()
   local where, verdict = FlightLog.status()
   if FlightLog.waiting() then
-    where = "HOLDING a landing for its rested voltage"
+    where = "HOLDING - keep power on"
     verdict = "wait for beep"
   end
   local logRow = {
@@ -455,6 +456,64 @@ local function flightLogRows()
   return logRow, flightRow
 end
 
+-- The last flight, read back on the radio. Built from the figures FlightLog
+-- kept at the landing, so it survives the next power-up of the screen but not
+-- the next landing. Cached on the recap table itself: the sensor map rebuilds
+-- its rows on every refresh it is open, and the recap only changes at a
+-- landing.
+local recapCache, recapFor = nil, nil
+
+local function fmt(pattern, ...)
+  for i = 1, select("#", ...) do
+    if select(i, ...) == nil then return nil end
+  end
+  return string.format(pattern, ...)
+end
+
+local function recapRows()
+  local r = FlightLog.recap
+  if not r then return nil end
+  if recapFor == r then return recapCache end
+
+  local rows = {}
+  local function line(label, sensor, value)
+    if value then
+      rows[#rows + 1] = { label = label, sensor = sensor, value = value,
+                          status = "ok" }
+    end
+  end
+  local secs = math.floor(tonumber(r.seconds) or 0)
+  rows[1] = {
+    label = "-- LAST FLIGHT --",
+    sensor = "landed " .. r.clock
+             .. (r.pack and ("  pack " .. math.floor(r.pack)) or ""),
+    value = string.format("%d:%02d", math.floor(secs / 60), secs % 60),
+    status = "ok", important = true,
+  }
+  local function int(x) return x and math.floor(x + 0.5) or nil end
+  line("  headspeed", r.tail and "max, tail max" or "max",
+       r.tail and fmt("%d / %d", int(r.rpm), int(r.tail))
+              or fmt("%d rpm", int(r.rpm)))
+  line("  battery", "lowest cell / pack",
+       r.volts and fmt("%.2f / %.1f V", r.cell, r.volts) or fmt("%.2f V", r.cell))
+  line("  current", r.avgAmps and "max / average" or "max",
+       r.avgAmps and fmt("%.0f / %.0f A", r.amps, r.avgAmps)
+                 or fmt("%.0f A", r.amps))
+  line("  power", "max", r.watts and (r.watts >= 1000
+       and string.format("%.1f kW", r.watts / 1000)
+       or string.format("%d W", math.floor(r.watts + 0.5))))
+  line("  ESC", "hottest", fmt("%d °C", int(r.esc)))
+  line("  used", r.pct and "capacity, left at landing" or "capacity",
+       r.pct and fmt("%d mAh  %d%%", int(r.mah), int(r.pct))
+             or fmt("%d mAh", int(r.mah)))
+  line("  BEC", "lowest", fmt("%.2f V", r.bec))
+  line("  link", "worst LQ", fmt("%d", int(r.lq)))
+  line("  pack IR", "per cell", fmt("%.1f mOhm", r.ir))
+
+  recapCache, recapFor = rows, r
+  return rows
+end
+
 -- The footer line: a config fault outranks everything, since a bad config
 -- explains every other oddity on the screen.
 local function footerNote()
@@ -480,6 +539,7 @@ local function sensorMapRows()
   local logRow, flightRow = flightLogRows()
   add(rfRow); add(statsRow); add(configRow()); add(profileRow()); add(escRow())
   add(packRow()); add(alertsRow()); add(logRow); add(flightRow)
+  for _, r in ipairs(recapRows() or {}) do add(r) end
 
   -- A role that bound to nothing has no sensor, no reading and no status worth
   -- a line of its own - only its name. There are usually ten of them, and as
@@ -636,7 +696,9 @@ function Widget.update(widget, options)
   Widget.showSensors = (options and options.SensorMap == 1) or false
   Alerts.enabled = not (options and options.Alerts == 0)
   FlightLog.enabled = not (options and options.FlightLog == 0)
-  Profiles.set(options and options.Profile)
+  -- 1-based CHOICE to Profiles' 0-based numbering; anything else is Auto.
+  local prof = tonumber(options and options.Profile)
+  Profiles.set(prof and prof >= 1 and (prof - 1) or Profiles.AUTO)
   local t = tonumber(options and options.TimeTimer) or 0
   -- EdgeTX timers are 0-based in Lua but 1-based on the settings page, so the
   -- option says "Timer 2" and we hand over index 1.
@@ -741,6 +803,9 @@ function Widget.refresh(widget, event, touchState)
   pcall(PackHealth.service, now)
   pcall(FlightTime.driveTimer)
   pcall(FlightLog.service, now)
+  -- On the frames that sampled: its input moves no faster, and it is only
+  -- wanted while the screen is in front, so not in background().
+  if sampled == true then pcall(ZD.Arming.service, now) end
   ensureScreen(widget)
 
   if Widget.showSensors then
@@ -814,15 +879,20 @@ function Widget.background(widget)
 end
 
 Widget.options = {
-  -- 0 auto, 1 Rotorflight (6S and up), 2 OMPHOBBY OSF03 (200-size).
+  -- Auto, Rotorflight (6S and up), or OMPHOBBY OSF03 (200-size), by name.
   --
-  -- A number rather than a name because EdgeTX widget options have no list
-  -- type - BOOL, VALUE, SOURCE, SWITCH, COLOR, STRING and TIMER, and nothing
-  -- that presents a set of named choices. So the resolved name is printed on
-  -- the sensor map instead, where it can also say whether it was set or
-  -- detected. A profile moves alert thresholds silently, and an unlabelled
-  -- "2" in a settings page is not good enough on its own.
-  { "Profile",    VALUE,  0, 0, 2 },
+  -- This was a number, 0 to 2, on the belief that EdgeTX widget options had no
+  -- list type. They do: CHOICE, in EdgeTX 2.11 (radio/src/lua/api_general.cpp),
+  -- stored 1-based - the settings page writes the list index plus one
+  -- (gui/colorlcd/mainview/widget_settings.cpp). Widget.update maps it back to
+  -- Profiles' 0 to 2.
+  --
+  -- Changing the slot's type is safe on an upgrade, and safe in a known way:
+  -- EdgeTX stores each option with its value type and resets one whose type no
+  -- longer matches to the default (WidgetFactory::initPersistentData). A VALUE
+  -- is stored signed and a CHOICE unsigned, so a radio upgrading from 1.16 comes
+  -- up on Auto - never on a number read as the wrong name.
+  { "Profile",    CHOICE, 1, { "Auto", "Rotorflight", "OMPHOBBY OSF03" } },
   -- Which EdgeTX timer to drive with the predicted time remaining. 0 is off;
   -- 1-3 pick a timer. Only the timer's running value is written - its name,
   -- countdown voice, minute calls and haptic stay yours, set on the timer

@@ -238,7 +238,11 @@ end)
 H.group("state: hold")
 
 H.test("hold freezes extremes but not the live value", function()
-  local ZD = fresh(function() Mock.addSensor("Curr", 2, 40) end)
+  -- Parked: the head reads zero, which is what lets the switch take effect.
+  local ZD = fresh(function()
+    Mock.addSensor("Curr", 2, 40)
+    Mock.addSensor("Hspd", 18, 0)
+  end)
   run(ZD, 0.3)
   H.eq(ZD.State.max("current"), 40)
 
@@ -249,6 +253,111 @@ H.test("hold freezes extremes but not the live value", function()
 
   run(ZD, 0.3)
   H.eq(ZD.State.max("current"), 120, "and resumes when released")
+end)
+
+H.group("state: hold needs the rotor stopped")
+
+-- The switch is a request. In the air - a switch knocked on the way past, or
+-- one mapped round the wrong way - it used to freeze the record and silence
+-- every alarm, looking exactly like a working one.
+
+local function heldWith(setup, seconds)
+  local ZD = fresh(setup)
+  run(ZD, 0.3)
+  run(ZD, seconds or 0.5, { hold = true })
+  return ZD
+end
+
+H.test("a turning head refuses it", function()
+  local ZD = heldWith(function()
+    Mock.addSensor("Hspd", 18, 1850)
+    Mock.addSensor("Curr", 2, 40)
+  end)
+  H.falsy(ZD.State.holdActive)
+  H.truthy(ZD.State.holdSwitch, "the switch itself is still seen")
+  H.eq(ZD.State.holdRefused, "rotor turning")
+end)
+
+H.test("a turning head keeps the peaks moving", function()
+  local ZD = fresh(function()
+    Mock.addSensor("Hspd", 18, 1850)
+    Mock.addSensor("Curr", 2, 40)
+  end)
+  run(ZD, 0.3)
+  Mock.setSensor("Curr", 120)
+  run(ZD, 0.5, { hold = true })
+  H.eq(ZD.State.max("current"), 120, "the flight is still being recorded")
+end)
+
+H.test("a head below spin-down grants it", function()
+  local ZD = heldWith(function()
+    Mock.addSensor("Hspd", 18, 40)
+    Mock.addSensor("Curr", 2, 2)
+  end)
+  H.truthy(ZD.State.holdActive)
+  H.nilv(ZD.State.holdRefused)
+end)
+
+H.test("a coasting head outranks a governor that says OFF", function()
+  local ZD = heldWith(function()
+    Mock.addSensor("Hspd", 18, 900)
+    Mock.addSensor("Gov", nil, 0)
+    Mock.addSensor("Curr", 2, 2)
+  end)
+  H.falsy(ZD.State.holdActive, "the head is still turning")
+end)
+
+H.test("with no headspeed, a parked governor grants it", function()
+  local ZD = heldWith(function()
+    Mock.addSensor("Gov", nil, 1)          -- IDLE
+    Mock.addSensor("Curr", 2, 1)
+  end)
+  H.truthy(ZD.State.holdActive)
+end)
+
+H.test("with no headspeed, a throttle cut is not parked", function()
+  -- THR-OFF is an autorotation as easily as a landing.
+  local ZD = heldWith(function()
+    Mock.addSensor("Gov", nil, 5)          -- THR-OFF
+    Mock.addSensor("Curr", 2, 1)
+  end)
+  H.falsy(ZD.State.holdActive)
+  H.eq(ZD.State.holdRefused, "rotor turning")
+end)
+
+H.test("with neither, a disarmed flight controller grants it", function()
+  local ZD = heldWith(function()
+    Mock.addSensor("ARM", nil, 0)
+    Mock.addSensor("Curr", 2, 1)
+  end)
+  H.truthy(ZD.State.holdActive)
+end)
+
+H.test("with neither, an armed flight controller refuses it", function()
+  local ZD = heldWith(function()
+    Mock.addSensor("ARM", nil, 1)
+    Mock.addSensor("Curr", 2, 30)
+  end)
+  H.falsy(ZD.State.holdActive)
+end)
+
+H.test("no rotor evidence at all refuses it, and says why", function()
+  local ZD = heldWith(function() Mock.addSensor("Curr", 2, 30) end)
+  H.falsy(ZD.State.holdActive)
+  H.eq(ZD.State.holdRefused, "no rotor data")
+end)
+
+H.test("no telemetry at all is nothing to refuse", function()
+  local ZD = heldWith(nil)
+  H.truthy(ZD.State.holdActive)
+  H.nilv(ZD.State.holdRefused, "no message about an aircraft that is not there")
+end)
+
+H.test("switch off clears everything", function()
+  local ZD = heldWith(function() Mock.addSensor("Hspd", 18, 1850) end)
+  run(ZD, 0.3)
+  H.falsy(ZD.State.holdSwitch)
+  H.nilv(ZD.State.holdRefused)
 end)
 
 H.group("state: flight timer")
@@ -265,7 +374,10 @@ H.test("counts only while armed", function()
 end)
 
 H.test("hold pauses the flight timer", function()
-  local ZD = fresh(function() Mock.addSensor("ARM", nil, 1) end)
+  local ZD = fresh(function()
+    Mock.addSensor("ARM", nil, 1)
+    Mock.addSensor("Hspd", 18, 0)
+  end)
   run(ZD, 3)
   local before = ZD.State.flightSeconds
   run(ZD, 3, { hold = true })
