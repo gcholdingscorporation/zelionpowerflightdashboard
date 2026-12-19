@@ -729,6 +729,14 @@ percent = U_PERCENT, mah = U_MAH, rpm = U_RPMS,
 }
 
 
+
+
+
+
+
+
+
+
 Roles.order = {
 "headspeed", "tailSpeed",
 "packVoltage", "cellVoltage", "cellCount", "batteryPercent",
@@ -767,7 +775,7 @@ unit = U_VOLTS, min = 0, max = 4.5, track = "min",
 cellCount = {
 label = "Cell count",
 names = { "Cel#", "Cels#", "CellCount" },
-min = 1, max = 16, int = true,
+min = 1, max = 16, int = true, slow = true,
 },
 batteryPercent = {
 label = "Battery %",
@@ -800,12 +808,12 @@ unit = U_VOLTS, min = 0, max = 30, track = "min",
 escTemperature = {
 label = "ESC temp",
 names = { "Tesc", "TEsc", "Temp", "Tmp1", "Tmp" },
-unit = U_CELSIUS, min = -40, max = 250, track = "max",
+unit = U_CELSIUS, min = -40, max = 250, track = "max", slow = true,
 },
 mcuTemperature = {
 label = "MCU temp",
 names = { "Tmcu", "TMcu", "Tmp2" },
-unit = U_CELSIUS, min = -40, max = 250, track = "max",
+unit = U_CELSIUS, min = -40, max = 250, track = "max", slow = true,
 },
 
 governor = {
@@ -830,7 +838,7 @@ unit = U_PERCENT, min = -100, max = 100, track = "max",
 escSignature = {
 label = "ESC vendor",
 names = { "Esc#", "ESC#", "EscN" },
-min = 0, max = 255, int = true,
+min = 0, max = 255, int = true, slow = true,
 },
 escStatus = {
 label = "ESC status",
@@ -843,7 +851,7 @@ min = 0, max = 4294967295, int = true,
 batteryProfile = {
 label = "Battery profile",
 names = { "BAT#", "Bat#", "Prof" },
-min = 0, max = 99, int = true,
+min = 0, max = 99, int = true, slow = true,
 },
 
 linkQuality = {
@@ -865,7 +873,7 @@ min = -130, max = 20, track = "min",
 txVoltage = {
 label = "TX battery",
 names = { "tx-voltage", "TxBt", "txbatt" },
-unit = U_VOLTS, min = 0, max = 20,
+unit = U_VOLTS, min = 0, max = 20, slow = true,
 },
 flightMode = {
 label = "Flight mode",
@@ -2350,6 +2358,10 @@ State.cellsSeen = nil
 local cellsPending = false
 
 
+local servicePasses = 0
+local SLOW_EVERY = 5
+
+
 
 State.pack = nil
 
@@ -2614,6 +2626,7 @@ State.modelName = name
 State.craft     = State.craftName()
 State.cellsSeen = State.cells()
 cellsPending = false
+servicePasses = 0
 State.values = {}
 Sensors.reload(name, State.craft, State.cellsSeen)
 
@@ -3054,8 +3067,16 @@ ZD.Profiles.observe(v, ok == "ok")
 end
 
 State.supplyCollapsed = false
-for i = 1, #Roles.order do
-sampleRole(Roles.order[i], now)
+
+
+local slowPass = (servicePasses % SLOW_EVERY) == 0
+servicePasses = servicePasses + 1
+local order, defs = Roles.order, Roles.defs
+for i = 1, #order do
+local role = order[i]
+if slowPass or not defs[role].slow then
+sampleRole(role, now)
+end
 end
 deriveFuel()
 derivePower()

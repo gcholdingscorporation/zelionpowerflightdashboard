@@ -61,6 +61,10 @@ State.craft = nil
 State.cellsSeen = nil
 -- A cell-count rebinding left for the next pass (State.service).
 local cellsPending = false
+-- Sampling passes since the last reload, and how often the slow roles are
+-- read: every fifth pass, which is every half second at the 100 ms pass.
+local servicePasses = 0
+local SLOW_EVERY = 5
 
 -- Which pack the pilot says is fitted, or nil. Set from the widget option each
 -- service; nothing here derives or guesses it, because nothing can.
@@ -327,6 +331,7 @@ function State.reloadModel()
   State.craft     = State.craftName()
   State.cellsSeen = State.cells()
   cellsPending = false
+  servicePasses = 0
   State.values = {}
   Sensors.reload(name, State.craft, State.cellsSeen)
   -- The next model is quite possibly the other helicopter.
@@ -767,8 +772,16 @@ function State.service(now, opts)
   end
 
   State.supplyCollapsed = false
-  for i = 1, #Roles.order do
-    sampleRole(Roles.order[i], now)
+  -- Slow roles (Roles.defs, slow = true) on every SLOW_EVERY-th pass only;
+  -- the first pass after a reload is one of them.
+  local slowPass = (servicePasses % SLOW_EVERY) == 0
+  servicePasses = servicePasses + 1
+  local order, defs = Roles.order, Roles.defs
+  for i = 1, #order do
+    local role = order[i]
+    if slowPass or not defs[role].slow then
+      sampleRole(role, now)
+    end
   end
   deriveFuel()
   derivePower()

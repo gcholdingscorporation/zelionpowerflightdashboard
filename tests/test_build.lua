@@ -62,14 +62,17 @@ local function flying()
   Mock.addSensor("Gov",  nil, 4)
 end
 
--- A refresh after a long gap may spend itself on a sensor probe and leave
--- sampling to the next one, 50 ms later (State.service, splitProbe). The
--- radio calls refresh every 50 ms, so that second call always comes; a test
--- that jumps the clock and refreshes once has to make it too.
+-- What the radio does after a test jumps the clock: keeps refreshing, every
+-- 50 ms. A refresh after a long gap may spend itself on a sensor probe and
+-- leave sampling to the next call (State.service, splitProbe), and the slow
+-- roles - temperatures, Tx battery, cell count - are read every half second
+-- (Roles.defs, slow), so this runs long enough for both: 0.6 s of frames.
 local function settle(def, widget)
   def.refresh(widget, 0, nil)
-  Mock.advanceSeconds(0.05)
-  def.refresh(widget, 0, nil)
+  for _ = 1, 12 do
+    Mock.advanceSeconds(0.05)
+    def.refresh(widget, 0, nil)
+  end
 end
 
 H.group("build: things the radio cannot do")
@@ -272,7 +275,9 @@ H.test("a decimal session peak survives a rebuild without safe mode", function()
     Mock.state.sensors[6].value = 71.6          -- Tesc
     Mock.state.sensors[1].value = 1849.6        -- Hspd
   end)
-  for _ = 1, 5 do Mock.advanceSeconds(0.1); def.refresh(widget, 0, nil) end
+  -- A second of flying: the ESC temperature is a slow role, read every
+  -- half second, and an extreme needs two readings.
+  for _ = 1, 10 do Mock.advanceSeconds(0.1); def.refresh(widget, 0, nil) end
   def.update(widget, { Pack = 2 })
   def.refresh(widget, 0, nil)
   Mock.advanceSeconds(0.1)
