@@ -158,7 +158,12 @@ end
 
 -- Resolve every currently-unbound role. Cheap when everything is already
 -- bound, which is the steady state.
+-- How many probes have run. State.service compares it across a pass to
+-- tell whether this callback has already paid for one.
+Sensors.probes = 0
+
 function Sensors.resolve(force)
+  Sensors.probes = Sensors.probes + 1
   if force then
     Sensors.bindings = {}
   end
@@ -265,6 +270,9 @@ function Sensors.service(now)
   else
     probeMisses = probeMisses + 1
   end
+  -- Says a probe ran, so State.service can leave the sampling pass for the
+  -- next frame rather than spend both in one callback.
+  return true
 end
 
 --------------------------------------------------------------------------

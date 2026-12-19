@@ -1775,7 +1775,12 @@ end
 
 
 
+
+
+Sensors.probes = 0
+
 function Sensors.resolve(force)
+Sensors.probes = Sensors.probes + 1
 if force then
 Sensors.bindings = {}
 end
@@ -1882,6 +1887,9 @@ probeMisses = 0
 else
 probeMisses = probeMisses + 1
 end
+
+
+return true
 end
 
 
@@ -2339,6 +2347,8 @@ State.craft = nil
 
 State.cellsSeen = nil
 
+local cellsPending = false
+
 
 
 State.pack = nil
@@ -2603,6 +2613,7 @@ local name = Host.modelName()
 State.modelName = name
 State.craft     = State.craftName()
 State.cellsSeen = State.cells()
+cellsPending = false
 State.values = {}
 Sensors.reload(name, State.craft, State.cellsSeen)
 
@@ -2972,21 +2983,47 @@ end
 
 
 
+
+
+local function splitAfterProbe(opts, probes, lastTick)
+if opts.splitProbe and Sensors.probes ~= probes then
+State.lastServiceTick = lastTick
+return true
+end
+return false
+end
+
 function State.service(now, opts)
 now = now or Host.now()
 if (now - State.lastServiceTick) < State.SERVICE_INTERVAL then
 return false
 end
+local lastTick = State.lastServiceTick
 State.lastServiceTick = now
 
 opts = opts or {}
 State.holdActive = opts.hold == true
 
+
+
+
+
+
+
+
+
+local probes = Sensors.probes
+
 if State.modelName ~= Host.modelName() then
 State.reloadModel()
 end
+if cellsPending then
 
+cellsPending = false
+Sensors.reload(State.modelName, State.craft, State.cellsSeen)
+end
 Sensors.service(now)
+if splitAfterProbe(opts, probes, lastTick) then return false end
 RF2.service(now)
 
 
@@ -3004,6 +3041,7 @@ RF2.service(now)
 local craft = State.craftName()
 if craft and craft ~= State.craft then
 State.reloadModel()
+if splitAfterProbe(opts, probes, lastTick) then return false end
 end
 
 
@@ -3036,7 +3074,13 @@ derivePower()
 local cells = State.cells()
 if cells and cells ~= State.cellsSeen then
 State.cellsSeen = cells
+
+
+if opts.splitProbe then
+cellsPending = true
+else
 Sensors.reload(State.modelName, State.craft, cells)
+end
 end
 State.linkConnected = RF2.connected
 
@@ -7111,6 +7155,7 @@ local assetCache = nil
 
 local SENSOR_MAP_REBUILD = Host.seconds(0.5)
 local rowCache, rowCacheAt = nil, nil
+local rowDeferred = false
 
 local function assetRows()
 if assetCache then
@@ -7178,7 +7223,7 @@ end
 
 local function resetAssetProbe()
 assetCache = nil
-rowCache, rowCacheAt = nil, nil
+rowCache, rowCacheAt, rowDeferred = nil, nil, false
 Host.resetImageProbes()
 end
 
@@ -7477,7 +7522,15 @@ Widget.sensorMapRows = sensorMapRows
 
 
 
-local function serviceOpts(widget)
+
+
+
+
+
+local REFRESH_OPTS    = { hold = false, splitProbe = true }
+local BACKGROUND_OPTS = { hold = false, splitProbe = false }
+
+local function serviceOpts(widget, out)
 local opts = widget.options or {}
 State.armSwitch = opts.ArmSwitch
 State.armInvert = opts.ArmInvert == 1
@@ -7491,7 +7544,8 @@ hold = v > 0
 if opts.HoldInvert == 1 then hold = not hold end
 end
 end
-return { hold = hold }
+out.hold = hold
+return out
 end
 
 
@@ -7667,7 +7721,7 @@ return
 end
 
 local now = Host.now()
-pcall(State.service, now, serviceOpts(widget))
+local _, sampled = pcall(State.service, now, serviceOpts(widget, REFRESH_OPTS))
 pcall(Alerts.service, now)
 pcall(FlightTime.service, now)
 pcall(PackHealth.service, now)
@@ -7683,7 +7737,20 @@ elseif event == flag("EVT_VIRTUAL_PREV", -2) then scroll = scroll - 1
 
 
 elseif event == flag("EVT_VIRTUAL_ENTER", -3) then pcall(Alerts.selfTest) end
-if rowCacheAt == nil or (now - rowCacheAt) >= SENSOR_MAP_REBUILD then
+
+
+
+
+
+
+
+local due = rowCacheAt == nil or (now - rowCacheAt) >= SENSOR_MAP_REBUILD
+if due and sampled == true and rowCache ~= nil and not rowDeferred then
+rowDeferred = true
+due = false
+end
+if due then
+rowDeferred = false
 rowCacheAt = now
 local ok, rows, bound, note, bad = pcall(sensorMapRows)
 
@@ -7709,7 +7776,7 @@ end
 
 function Widget.background(widget)
 local now = Host.now()
-pcall(State.service, now, serviceOpts(widget))
+pcall(State.service, now, serviceOpts(widget, BACKGROUND_OPTS))
 pcall(Alerts.service, now)
 
 

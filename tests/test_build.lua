@@ -62,6 +62,16 @@ local function flying()
   Mock.addSensor("Gov",  nil, 4)
 end
 
+-- A refresh after a long gap may spend itself on a sensor probe and leave
+-- sampling to the next one, 50 ms later (State.service, splitProbe). The
+-- radio calls refresh every 50 ms, so that second call always comes; a test
+-- that jumps the clock and refreshes once has to make it too.
+local function settle(def, widget)
+  def.refresh(widget, 0, nil)
+  Mock.advanceSeconds(0.05)
+  def.refresh(widget, 0, nil)
+end
+
 H.group("build: things the radio cannot do")
 
 -- EdgeTX registers `string` as a plain table and never calls luaopen_string,
@@ -128,7 +138,7 @@ local function heldPeak(invert, switchValue)
   widgetDef.refresh(widget)
   Mock.setSensor("Hspd", 2150)          -- a new peak, if it is allowed through
   Mock.advanceSeconds(0.5)
-  widgetDef.refresh(widget)
+  settle(widgetDef, widget)
   return Mock.lvglText()
 end
 
@@ -1012,12 +1022,12 @@ H.test("a reading that comes back to where it was is drawn again", function()
 
   Mock.removeSensor("TxBt")
   Mock.advanceSeconds(5)
-  def.refresh(widget, 0, nil)
+  settle(def, widget)
   H.falsy(Mock.lvglShows("7.9"), "gone when the sensor is")
 
   Mock.addSensor("TxBt", 1, 7.9)
   Mock.advanceSeconds(5)
-  def.refresh(widget, 0, nil)
+  settle(def, widget)
   H.truthy(Mock.lvglShows("7.9"), "and drawn again on its return")
 end)
 
@@ -1063,7 +1073,7 @@ H.test("gating the strings does not freeze the clock", function()
   H.truthy(Mock.lvglShows("0:00"), "starts at zero")
 
   Mock.advanceSeconds(75)
-  def.refresh(widget, 0, nil)
+  settle(def, widget)
   H.falsy(Mock.lvglShows("0:00"), "and does not stay there")
 end)
 
@@ -1076,7 +1086,7 @@ H.test("the pack line follows the cell count as well as the voltage", function()
 
   Mock.addSensor("Cel#", nil, 12)     -- the name the role binds, not "Cels"
   Mock.advanceSeconds(5)
-  def.refresh(widget, 0, nil)
+  settle(def, widget)
   H.truthy(Mock.lvglShows("12S 47.3 V"), "and qualified once the cell count lands")
 end)
 
@@ -1087,12 +1097,12 @@ H.test("the footnotes still follow the session extremes", function()
   local def, widget = boot(800, 480, { SensorMap = 0 }, flying)
   def.refresh(widget, 0, nil)
   Mock.advanceSeconds(5)              -- an extreme needs a second sample
-  def.refresh(widget, 0, nil)
+  settle(def, widget)
   H.truthy(Mock.lvglShows("MAX 1850"), "headspeed max is recorded")
 
   Mock.setSensor("Hspd", 2100)
   Mock.advanceSeconds(5)
-  def.refresh(widget, 0, nil)
+  settle(def, widget)
   H.truthy(Mock.lvglShows("MAX 2100"), "and rises with the session")
 end)
 
