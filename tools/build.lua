@@ -21,7 +21,7 @@ local FULL = arg and arg[1] == "--full"
 
 local OUT_DIR  = "dist/WIDGETS/ZelionDash"
 local OUT_FILE = OUT_DIR .. "/main.lua"
-local VERSION  = "1.16.0"
+local VERSION  = "1.17.0"
 
 local MODULES = {}
 for _, name in ipairs(Loader.MODULES) do MODULES[#MODULES + 1] = name end
