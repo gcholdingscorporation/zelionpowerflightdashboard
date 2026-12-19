@@ -194,8 +194,15 @@ end
 -- Tightens a role's sanity window. Never widens one: the role definition is
 -- the outer limit and a profile only ever says "and on this aircraft, less
 -- than that".
+-- Asked for every reading of every role, so Profiles.current is written out
+-- here rather than called: the same answer, without a call per reading.
 function Profiles.window(role)
-  local p = Profiles.current()
+  local sel, p = Profiles.selected, nil
+  if sel ~= Profiles.AUTO then
+    p = Profiles.defs[sel]
+  elseif Profiles.detected ~= nil then
+    p = Profiles.defs[Profiles.detected]
+  end
   if not p then return nil end
   return p.windows[role]
 end

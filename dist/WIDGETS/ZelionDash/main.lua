@@ -1589,8 +1589,15 @@ end
 
 
 
+
+
 function Profiles.window(role)
-local p = Profiles.current()
+local sel, p = Profiles.selected, nil
+if sel ~= Profiles.AUTO then
+p = Profiles.defs[sel]
+elseif Profiles.detected ~= nil then
+p = Profiles.defs[Profiles.detected]
+end
 if not p then return nil end
 return p.windows[role]
 end
@@ -5903,6 +5910,10 @@ end
 local function setHidden(obj, hidden, bgColor)
 if not obj then return end
 if hidden then
+
+
+local st = SHADOW[obj]
+if st and st.h == 1 and st.color == bgColor then return end
 setp(obj, { h = 1, color = bgColor })
 end
 end
@@ -5941,9 +5952,12 @@ rd > 1 and rd - 1 or rd, 0),
 }
 end
 
+
+
+local setColor
 local function setPanel(p, fill, border)
-setp(p.fill,   { color = fill })
-setp(p.border, { color = border })
+setColor(p.fill, fill)
+setColor(p.border, border)
 end
 
 
@@ -5966,11 +5980,20 @@ if st and st.text == text and st.color == color then return end
 setp(obj, { text = text, color = color })
 end
 
-local function setColor(obj, color)
+function setColor(obj, color)
 if not obj then return end
 local st = SHADOW[obj]
 if st and st.color == color then return end
 setp(obj, { color = color })
+end
+
+
+
+local function setGauge(obj, y, h, color)
+if not obj then return end
+local st = SHADOW[obj]
+if st and st.y == y and st.h == h and st.color == color then return end
+setp(obj, { y = y, h = h, color = color })
 end
 
 
@@ -6779,11 +6802,10 @@ if tx then
 
 local pct = math.max(0, math.min(1, (tx - 7.0) / 1.4))
 local fh = math.floor((V.txGeom.h - 4) * pct)
-setp(V.txFill, { y = V.txGeom.y + V.txGeom.h - 2 - fh,
-h = math.max(1, fh),
-color = fh <= 0 and Theme.track
+setGauge(V.txFill, V.txGeom.y + V.txGeom.h - 2 - fh, math.max(1, fh),
+fh <= 0 and Theme.track
 or (pct > 0.5 and Theme.lime
-or (pct > 0.25 and Theme.warn or Theme.crit)) })
+or (pct > 0.25 and Theme.warn or Theme.crit)))
 setNumber(V.txText, tx, "%.1f", "--")
 else
 setHidden(V.txFill, true, Theme.track)
@@ -6801,8 +6823,8 @@ local pct = State.valid("batteryPercent") and State.num("batteryPercent") or nil
 if pct then
 local g = V.barGeom
 local fh = math.floor(g.h * math.max(0, math.min(100, pct)) / 100)
-setp(V.barFill, { y = g.y + g.h - fh, h = math.max(1, fh),
-color = fh <= 0 and Theme.track or Theme.batteryColor(pct) })
+setGauge(V.barFill, g.y + g.h - fh, math.max(1, fh),
+fh <= 0 and Theme.track or Theme.batteryColor(pct))
 else
 setHidden(V.barFill, true, Theme.track)
 end
@@ -7177,6 +7199,9 @@ local assetCache = nil
 local SENSOR_MAP_REBUILD = Host.seconds(0.5)
 local rowCache, rowCacheAt = nil, nil
 local rowDeferred = false
+
+local drawnScreen, drawnAt = nil, nil
+local DRAW_EVERY = Host.seconds(0.1)
 
 local function assetRows()
 if assetCache then
@@ -7584,6 +7609,7 @@ if built ~= "sensors" then
 
 pcall(Dashboard.buildSensorMap, zoneW, zoneH)
 built = "sensors"
+drawnScreen = nil
 scroll = 0
 end
 return
@@ -7623,6 +7649,7 @@ Widget.degraded = "safe-mode"
 pcall(Dashboard.buildMinimal, zoneW, zoneH)
 end
 built = "dash"
+drawnScreen = nil
 end
 end
 
@@ -7787,7 +7814,18 @@ rowCache[3], rowCache[4])
 if clamped then scroll = clamped end
 end
 else
+
+
+
+
+
+
+
+
+if sampled == true or drawnScreen == nil or (now - drawnAt) >= DRAW_EVERY then
+drawnScreen, drawnAt = built, now
 pcall(Dashboard.update)
+end
 end
 end
 

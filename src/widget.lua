@@ -165,6 +165,9 @@ local assetCache = nil
 local SENSOR_MAP_REBUILD = Host.seconds(0.5)
 local rowCache, rowCacheAt = nil, nil
 local rowDeferred = false
+-- The screen the dashboard was last drawn on, and when (Widget.refresh).
+local drawnScreen, drawnAt = nil, nil
+local DRAW_EVERY = Host.seconds(0.1)
 
 local function assetRows()
   if assetCache then
@@ -572,6 +575,7 @@ local function ensureScreen(widget)
       -- widget looks like when it has disappeared.
       pcall(Dashboard.buildSensorMap, zoneW, zoneH)
       built = "sensors"
+      drawnScreen = nil
       scroll = 0
     end
     return
@@ -611,6 +615,7 @@ local function ensureScreen(widget)
       pcall(Dashboard.buildMinimal, zoneW, zoneH)
     end
     built = "dash"
+    drawnScreen = nil
   end
 end
 
@@ -775,7 +780,18 @@ function Widget.refresh(widget, event, touchState)
       if clamped then scroll = clamped end
     end
   else
-    pcall(Dashboard.update)
+    -- Redrawn when there is something new to draw: on a frame that sampled
+    -- the telemetry, the first frame of a screen, or when 100 ms have passed
+    -- without either. Every reading on the screen moves only when it is
+    -- sampled, every 100 ms, and refresh comes every 50 ms - so every other
+    -- redraw used to recompute a screen identical to the last one, about half
+    -- of what an unsampled frame costs. The 100 ms catch-all keeps the
+    -- clocks, the landing band and anything else driven by time rather than
+    -- by a reading no more than one frame late.
+    if sampled == true or drawnScreen == nil or (now - drawnAt) >= DRAW_EVERY then
+      drawnScreen, drawnAt = built, now
+      pcall(Dashboard.update)
+    end
   end
 end
 

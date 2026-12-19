@@ -1172,7 +1172,7 @@ H.test("the sensor map still follows the telemetry", function()
            "and does not chase it inside the interval")
 
   Mock.advanceSeconds(1)
-  def.refresh(widget, 0, nil)
+  settle(def, widget)
   H.truthy(string.find(Mock.lvglText(), "1420 rpm", 1, true),
            "but catches up once the interval is past")
 end)
@@ -1334,9 +1334,11 @@ H.test("a real pilot's setup stays well inside the budget too", function()
 
   local def = loadDist()
   local worst, where = 0, "nothing ran"
+  local flyingWorst = 0
   local function watch(name, fn)
     local n = count(fn)
     if n > worst then worst, where = n, name end
+    if name == "a flying frame" and n > flyingWorst then flyingWorst = n end
   end
   local function wobble(k)
     Mock.setSensor("Curr", 40 + (k % 7) * 3.7)
@@ -1350,7 +1352,9 @@ H.test("a real pilot's setup stays well inside the budget too", function()
   watch("create", function() widget = def.create({ x=0, y=0, w=800, h=480 }, opts) end)
   watch("update", function() def.update(widget, opts) end)
   watch("the build frame", function() def.refresh(widget, 0, nil) end)
-  for k = 1, 40 do
+  -- Long enough for the sensor probe to come round several times: a probe
+  -- and a sampling pass in one callback was the heaviest frame of a flight.
+  for k = 1, 200 do
     wobble(k); Mock.advanceSeconds(0.05)
     watch("a flying frame", function() def.refresh(widget, 0, nil) end)
   end
@@ -1369,6 +1373,13 @@ H.test("a real pilot's setup stays well inside the budget too", function()
   end
 
   H.falsy(string.find(Mock.lvglText(), "SAFE MODE", 1, true), "the rebuild degraded")
+  -- In flight the probe and the sampling pass take separate callbacks
+  -- (State.service, splitProbe), which held the worst flying frame here to
+  -- about 6,100 where it had been 9,900. Back over 8,000 means they have
+  -- been put together again.
+  H.truthy(flyingWorst < 8000, string.format(
+    "worst flying frame was %d widget instructions; the probe and the " ..
+    "sampling pass belong in separate callbacks", flyingWorst))
   H.truthy(worst < MARGIN, string.format(
     "worst callback was %d widget instructions (%d%% of EdgeTX's %d) at: %s",
     worst, math.floor(100 * worst / LIMIT), LIMIT, where))
