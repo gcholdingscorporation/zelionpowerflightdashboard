@@ -62,6 +62,19 @@ local function flying()
   Mock.addSensor("Gov",  nil, 4)
 end
 
+-- What the radio does after a test jumps the clock: keeps refreshing, every
+-- 50 ms. A refresh after a long gap may spend itself on a sensor probe and
+-- leave sampling to the next call (State.service, splitProbe), and the slow
+-- roles - temperatures, Tx battery, cell count - are read every half second
+-- (Roles.defs, slow), so this runs long enough for both: 0.6 s of frames.
+local function settle(def, widget)
+  def.refresh(widget, 0, nil)
+  for _ = 1, 12 do
+    Mock.advanceSeconds(0.05)
+    def.refresh(widget, 0, nil)
+  end
+end
+
 H.group("build: things the radio cannot do")
 
 -- EdgeTX registers `string` as a plain table and never calls luaopen_string,
@@ -128,7 +141,7 @@ local function heldPeak(invert, switchValue)
   widgetDef.refresh(widget)
   Mock.setSensor("Hspd", 2150)          -- a new peak, if it is allowed through
   Mock.advanceSeconds(0.5)
-  widgetDef.refresh(widget)
+  settle(widgetDef, widget)
   return Mock.lvglText()
 end
 
@@ -262,7 +275,9 @@ H.test("a decimal session peak survives a rebuild without safe mode", function()
     Mock.state.sensors[6].value = 71.6          -- Tesc
     Mock.state.sensors[1].value = 1849.6        -- Hspd
   end)
-  for _ = 1, 5 do Mock.advanceSeconds(0.1); def.refresh(widget, 0, nil) end
+  -- A second of flying: the ESC temperature is a slow role, read every
+  -- half second, and an extreme needs two readings.
+  for _ = 1, 10 do Mock.advanceSeconds(0.1); def.refresh(widget, 0, nil) end
   def.update(widget, { Pack = 2 })
   def.refresh(widget, 0, nil)
   Mock.advanceSeconds(0.1)
@@ -1012,12 +1027,12 @@ H.test("a reading that comes back to where it was is drawn again", function()
 
   Mock.removeSensor("TxBt")
   Mock.advanceSeconds(5)
-  def.refresh(widget, 0, nil)
+  settle(def, widget)
   H.falsy(Mock.lvglShows("7.9"), "gone when the sensor is")
 
   Mock.addSensor("TxBt", 1, 7.9)
   Mock.advanceSeconds(5)
-  def.refresh(widget, 0, nil)
+  settle(def, widget)
   H.truthy(Mock.lvglShows("7.9"), "and drawn again on its return")
 end)
 
@@ -1063,7 +1078,7 @@ H.test("gating the strings does not freeze the clock", function()
   H.truthy(Mock.lvglShows("0:00"), "starts at zero")
 
   Mock.advanceSeconds(75)
-  def.refresh(widget, 0, nil)
+  settle(def, widget)
   H.falsy(Mock.lvglShows("0:00"), "and does not stay there")
 end)
 
@@ -1076,7 +1091,7 @@ H.test("the pack line follows the cell count as well as the voltage", function()
 
   Mock.addSensor("Cel#", nil, 12)     -- the name the role binds, not "Cels"
   Mock.advanceSeconds(5)
-  def.refresh(widget, 0, nil)
+  settle(def, widget)
   H.truthy(Mock.lvglShows("12S 47.3 V"), "and qualified once the cell count lands")
 end)
 
@@ -1087,12 +1102,12 @@ H.test("the footnotes still follow the session extremes", function()
   local def, widget = boot(800, 480, { SensorMap = 0 }, flying)
   def.refresh(widget, 0, nil)
   Mock.advanceSeconds(5)              -- an extreme needs a second sample
-  def.refresh(widget, 0, nil)
+  settle(def, widget)
   H.truthy(Mock.lvglShows("MAX 1850"), "headspeed max is recorded")
 
   Mock.setSensor("Hspd", 2100)
   Mock.advanceSeconds(5)
-  def.refresh(widget, 0, nil)
+  settle(def, widget)
   H.truthy(Mock.lvglShows("MAX 2100"), "and rises with the session")
 end)
 
@@ -1157,7 +1172,7 @@ H.test("the sensor map still follows the telemetry", function()
            "and does not chase it inside the interval")
 
   Mock.advanceSeconds(1)
-  def.refresh(widget, 0, nil)
+  settle(def, widget)
   H.truthy(string.find(Mock.lvglText(), "1420 rpm", 1, true),
            "but catches up once the interval is past")
 end)
@@ -1319,9 +1334,11 @@ H.test("a real pilot's setup stays well inside the budget too", function()
 
   local def = loadDist()
   local worst, where = 0, "nothing ran"
+  local flyingWorst = 0
   local function watch(name, fn)
     local n = count(fn)
     if n > worst then worst, where = n, name end
+    if name == "a flying frame" and n > flyingWorst then flyingWorst = n end
   end
   local function wobble(k)
     Mock.setSensor("Curr", 40 + (k % 7) * 3.7)
@@ -1335,7 +1352,9 @@ H.test("a real pilot's setup stays well inside the budget too", function()
   watch("create", function() widget = def.create({ x=0, y=0, w=800, h=480 }, opts) end)
   watch("update", function() def.update(widget, opts) end)
   watch("the build frame", function() def.refresh(widget, 0, nil) end)
-  for k = 1, 40 do
+  -- Long enough for the sensor probe to come round several times: a probe
+  -- and a sampling pass in one callback was the heaviest frame of a flight.
+  for k = 1, 200 do
     wobble(k); Mock.advanceSeconds(0.05)
     watch("a flying frame", function() def.refresh(widget, 0, nil) end)
   end
@@ -1354,6 +1373,13 @@ H.test("a real pilot's setup stays well inside the budget too", function()
   end
 
   H.falsy(string.find(Mock.lvglText(), "SAFE MODE", 1, true), "the rebuild degraded")
+  -- In flight the probe and the sampling pass take separate callbacks
+  -- (State.service, splitProbe), which held the worst flying frame here to
+  -- about 6,100 where it had been 9,900. Back over 8,000 means they have
+  -- been put together again.
+  H.truthy(flyingWorst < 8000, string.format(
+    "worst flying frame was %d widget instructions; the probe and the " ..
+    "sampling pass belong in separate callbacks", flyingWorst))
   H.truthy(worst < MARGIN, string.format(
     "worst callback was %d widget instructions (%d%% of EdgeTX's %d) at: %s",
     worst, math.floor(100 * worst / LIMIT), LIMIT, where))

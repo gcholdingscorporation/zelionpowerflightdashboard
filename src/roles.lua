@@ -45,6 +45,14 @@ Roles.unitIds = {
   percent = U_PERCENT, mah = U_MAH, rpm = U_RPMS,
 }
 
+-- `slow = true` marks a reading that changes over seconds, not tenths of a
+-- second: temperatures, the transmitter's battery, and numbers that are set
+-- once per pack or per aircraft. State.service samples those on every
+-- SLOW_EVERY-th pass (half a second) instead of every pass. Nothing that
+-- feeds a fast alert, the flight's start and end, or a session minimum that a
+-- brief dip has to reach - voltage, current, headspeed, BEC, the arm flags,
+-- ESC faults, link quality and RSSI - is slow.
+
 -- Declaration order is also the order shown on the diagnostics screen.
 Roles.order = {
   "headspeed", "tailSpeed",
@@ -84,7 +92,7 @@ Roles.defs = {
   cellCount = {
     label = "Cell count",
     names = { "Cel#", "Cels#", "CellCount" },
-    min = 1, max = 16, int = true,
+    min = 1, max = 16, int = true, slow = true,
   },
   batteryPercent = {
     label = "Battery %",
@@ -117,12 +125,12 @@ Roles.defs = {
   escTemperature = {
     label = "ESC temp",
     names = { "Tesc", "TEsc", "Temp", "Tmp1", "Tmp" },
-    unit = U_CELSIUS, min = -40, max = 250, track = "max",
+    unit = U_CELSIUS, min = -40, max = 250, track = "max", slow = true,
   },
   mcuTemperature = {
     label = "MCU temp",
     names = { "Tmcu", "TMcu", "Tmp2" },
-    unit = U_CELSIUS, min = -40, max = 250, track = "max",
+    unit = U_CELSIUS, min = -40, max = 250, track = "max", slow = true,
   },
 
   governor = {
@@ -147,7 +155,7 @@ Roles.defs = {
   escSignature = {
     label = "ESC vendor",
     names = { "Esc#", "ESC#", "EscN" },
-    min = 0, max = 255, int = true,
+    min = 0, max = 255, int = true, slow = true,
   },
   escStatus = {
     label = "ESC status",
@@ -160,7 +168,7 @@ Roles.defs = {
   batteryProfile = {
     label = "Battery profile",
     names = { "BAT#", "Bat#", "Prof" },
-    min = 0, max = 99, int = true,
+    min = 0, max = 99, int = true, slow = true,
   },
 
   linkQuality = {
@@ -182,7 +190,7 @@ Roles.defs = {
   txVoltage = {
     label = "TX battery",
     names = { "tx-voltage", "TxBt", "txbatt" },
-    unit = U_VOLTS, min = 0, max = 20,
+    unit = U_VOLTS, min = 0, max = 20, slow = true,
   },
   flightMode = {
     label = "Flight mode",

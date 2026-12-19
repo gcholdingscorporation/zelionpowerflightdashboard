@@ -59,6 +59,12 @@ State.craft = nil
 
 -- The cell count the bindings were last built for, or nil while unknown.
 State.cellsSeen = nil
+-- A cell-count rebinding left for the next pass (State.service).
+local cellsPending = false
+-- Sampling passes since the last reload, and how often the slow roles are
+-- read: every fifth pass, which is every half second at the 100 ms pass.
+local servicePasses = 0
+local SLOW_EVERY = 5
 
 -- Which pack the pilot says is fitted, or nil. Set from the widget option each
 -- service; nothing here derives or guesses it, because nothing can.
@@ -324,6 +330,8 @@ function State.reloadModel()
   State.modelName = name
   State.craft     = State.craftName()
   State.cellsSeen = State.cells()
+  cellsPending = false
+  servicePasses = 0
   State.values = {}
   Sensors.reload(name, State.craft, State.cellsSeen)
   -- The next model is quite possibly the other helicopter.
@@ -693,21 +701,47 @@ end
 
 -- Returns true when a sample was actually taken, so the caller knows whether
 -- there is anything new to redraw.
+-- True when this pass has run a probe and its caller asked for the two to be
+-- split, with the service clock put back so the next call samples at once.
+local function splitAfterProbe(opts, probes, lastTick)
+  if opts.splitProbe and Sensors.probes ~= probes then
+    State.lastServiceTick = lastTick
+    return true
+  end
+  return false
+end
+
 function State.service(now, opts)
   now = now or Host.now()
   if (now - State.lastServiceTick) < State.SERVICE_INTERVAL then
     return false
   end
+  local lastTick = State.lastServiceTick
   State.lastServiceTick = now
 
   opts = opts or {}
   State.holdActive = opts.hold == true
 
+  -- A probe walks every sensor on the radio and a sampling pass reads every
+  -- role, and together they were the heaviest frames this widget made - over
+  -- half of EdgeTX's 20,000-instruction ceiling for one callback. The caller
+  -- that runs every 50 ms (Widget.refresh) asks for them to be split: a pass
+  -- that has probed stops there, with the clock put back so the next call
+  -- samples at once. Probes are rare - at most once a second, then every 15
+  -- seconds once nothing new turns up, plus a model change or the cell count
+  -- settling - so the next call cannot be another one.
+  local probes = Sensors.probes
+
   if State.modelName ~= Host.modelName() then
     State.reloadModel()
   end
-
+  if cellsPending then
+    -- The rebinding the last pass found it needed; see below.
+    cellsPending = false
+    Sensors.reload(State.modelName, State.craft, State.cellsSeen)
+  end
   Sensors.service(now)
+  if splitAfterProbe(opts, probes, lastTick) then return false end
   RF2.service(now)
 
   -- A different helicopter, on the same model slot.
@@ -725,6 +759,7 @@ function State.service(now, opts)
   local craft = State.craftName()
   if craft and craft ~= State.craft then
     State.reloadModel()
+    if splitAfterProbe(opts, probes, lastTick) then return false end
   end
 
   -- Pack voltage first, so auto-detection has settled on an aircraft before
@@ -737,8 +772,16 @@ function State.service(now, opts)
   end
 
   State.supplyCollapsed = false
-  for i = 1, #Roles.order do
-    sampleRole(Roles.order[i], now)
+  -- Slow roles (Roles.defs, slow = true) on every SLOW_EVERY-th pass only;
+  -- the first pass after a reload is one of them.
+  local slowPass = (servicePasses % SLOW_EVERY) == 0
+  servicePasses = servicePasses + 1
+  local order, defs = Roles.order, Roles.defs
+  for i = 1, #order do
+    local role = order[i]
+    if slowPass or not defs[role].slow then
+      sampleRole(role, now)
+    end
   end
   deriveFuel()
   derivePower()
@@ -757,7 +800,13 @@ function State.service(now, opts)
   local cells = State.cells()
   if cells and cells ~= State.cellsSeen then
     State.cellsSeen = cells
-    Sensors.reload(State.modelName, State.craft, cells)
+    -- Rebinding is a full probe, and this pass has just sampled every role;
+    -- split, the next pass does it before anything else.
+    if opts.splitProbe then
+      cellsPending = true
+    else
+      Sensors.reload(State.modelName, State.craft, cells)
+    end
   end
   State.linkConnected = RF2.connected
 

@@ -20,6 +20,7 @@ local SUITES = {
   "test_layout",
   "test_dashboard",
   "test_build",
+  "test_strip",
 }
 
 for _, name in ipairs(SUITES) do

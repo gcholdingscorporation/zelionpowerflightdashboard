@@ -15,6 +15,13 @@ lua5.4 tools/build.lua     # amalgamates src/ into dist/WIDGETS/ZelionDash/main.
 lua5.4 tests/run.lua       # the whole suite, seconds
 ```
 
+The build strips comments and indentation from the shipped file (about 130 KB
+instead of 310 KB) and refuses to write it unless the stripped and full text
+compile to the same bytecode. Every line break is kept, so a line number the
+radio reports names the same line in `lua5.4 tools/build.lua --full`, which
+writes the commented version to `dist/WIDGETS/ZelionDash/main.full.lua`
+(git-ignored) for reading it.
+
 **`dist/` is committed, and it is the file that flies.** A change under `src/`
 without a rebuild ships stale code to the aircraft while every test still
 passes, so rebuild and commit `dist/` in the same commit as the source change.

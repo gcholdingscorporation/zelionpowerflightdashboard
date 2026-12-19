@@ -164,6 +164,10 @@ local assetCache = nil
 -- invalidate it, because scrolling picks a different slice of the same list.
 local SENSOR_MAP_REBUILD = Host.seconds(0.5)
 local rowCache, rowCacheAt = nil, nil
+local rowDeferred = false
+-- The screen the dashboard was last drawn on, and when (Widget.refresh).
+local drawnScreen, drawnAt = nil, nil
+local DRAW_EVERY = Host.seconds(0.1)
 
 local function assetRows()
   if assetCache then
@@ -231,7 +235,7 @@ end
 -- For Widget.update, which is the pilot saying something changed.
 local function resetAssetProbe()
   assetCache = nil
-  rowCache, rowCacheAt = nil, nil
+  rowCache, rowCacheAt, rowDeferred = nil, nil, false
   Host.resetImageProbes()
 end
 
@@ -530,7 +534,15 @@ Widget.sensorMapRows = sensorMapRows
 -- Lifecycle
 --------------------------------------------------------------------------
 
-local function serviceOpts(widget)
+-- One table per caller, reused every frame rather than built every frame.
+-- Only the refresh path asks for the probe to be split from the sampling
+-- pass (State.service): it is the one called again 50 ms later. Background
+-- calls may come less often, and there a late sample is worth more than a
+-- lighter callback.
+local REFRESH_OPTS    = { hold = false, splitProbe = true }
+local BACKGROUND_OPTS = { hold = false, splitProbe = false }
+
+local function serviceOpts(widget, out)
   local opts = widget.options or {}
   State.armSwitch = opts.ArmSwitch
   State.armInvert = opts.ArmInvert == 1
@@ -544,7 +556,8 @@ local function serviceOpts(widget)
       if opts.HoldInvert == 1 then hold = not hold end
     end
   end
-  return { hold = hold }
+  out.hold = hold
+  return out
 end
 
 -- Rebuild only when the screen we should be showing actually changes.
@@ -562,6 +575,7 @@ local function ensureScreen(widget)
       -- widget looks like when it has disappeared.
       pcall(Dashboard.buildSensorMap, zoneW, zoneH)
       built = "sensors"
+      drawnScreen = nil
       scroll = 0
     end
     return
@@ -601,6 +615,7 @@ local function ensureScreen(widget)
       pcall(Dashboard.buildMinimal, zoneW, zoneH)
     end
     built = "dash"
+    drawnScreen = nil
   end
 end
 
@@ -720,7 +735,7 @@ function Widget.refresh(widget, event, touchState)
   end
 
   local now = Host.now()
-  pcall(State.service, now, serviceOpts(widget))
+  local _, sampled = pcall(State.service, now, serviceOpts(widget, REFRESH_OPTS))
   pcall(Alerts.service, now)
   pcall(FlightTime.service, now)
   pcall(PackHealth.service, now)
@@ -736,7 +751,20 @@ function Widget.refresh(widget, event, touchState)
     -- are radio settings this widget cannot read - so it is the one pre-flight
     -- check that has to be a physical press rather than something inferred.
     elseif event == flag("EVT_VIRTUAL_ENTER", -3) then pcall(Alerts.selfTest) end
-    if rowCacheAt == nil or (now - rowCacheAt) >= SENSOR_MAP_REBUILD then
+    -- Not in a frame that has just sampled every sensor: the two together
+    -- were the heaviest callback this widget makes, about 13,000 of EdgeTX's
+    -- 20,000. Sampling runs every other frame at the radio's usual 50 ms, so
+    -- the list waits one frame. Not the first list, which a freshly opened map
+    -- needs at once: that frame is about 12,500 and stays so. And only one
+    -- frame: a radio calling refresh less often samples on every call, and a
+    -- list that always gave way would never be built again.
+    local due = rowCacheAt == nil or (now - rowCacheAt) >= SENSOR_MAP_REBUILD
+    if due and sampled == true and rowCache ~= nil and not rowDeferred then
+      rowDeferred = true
+      due = false
+    end
+    if due then
+      rowDeferred = false
       rowCacheAt = now
       local ok, rows, bound, note, bad = pcall(sensorMapRows)
       -- A failed build keeps the last good list on screen rather than blanking
@@ -752,7 +780,18 @@ function Widget.refresh(widget, event, touchState)
       if clamped then scroll = clamped end
     end
   else
-    pcall(Dashboard.update)
+    -- Redrawn when there is something new to draw: on a frame that sampled
+    -- the telemetry, the first frame of a screen, or when 100 ms have passed
+    -- without either. Every reading on the screen moves only when it is
+    -- sampled, every 100 ms, and refresh comes every 50 ms - so every other
+    -- redraw used to recompute a screen identical to the last one, about half
+    -- of what an unsampled frame costs. The 100 ms catch-all keeps the
+    -- clocks, the landing band and anything else driven by time rather than
+    -- by a reading no more than one frame late.
+    if sampled == true or drawnScreen == nil or (now - drawnAt) >= DRAW_EVERY then
+      drawnScreen, drawnAt = built, now
+      pcall(Dashboard.update)
+    end
   end
 end
 
@@ -762,7 +801,7 @@ end
 -- happened to be looking at the model setup page.
 function Widget.background(widget)
   local now = Host.now()
-  pcall(State.service, now, serviceOpts(widget))
+  pcall(State.service, now, serviceOpts(widget, BACKGROUND_OPTS))
   pcall(Alerts.service, now)
   -- Kept running off-screen for the same reason the alerts are: the countdown
   -- has to be right when the pilot looks back, not start over.

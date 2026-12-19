@@ -106,6 +106,10 @@ end
 local function setHidden(obj, hidden, bgColor)
   if not obj then return end
   if hidden then
+    -- Gated like the writers below: a hidden object stays hidden for many
+    -- frames, and an unchanged one should not cost a table each.
+    local st = SHADOW[obj]
+    if st and st.h == 1 and st.color == bgColor then return end
     setp(obj, { h = 1, color = bgColor })
   end
 end
@@ -144,9 +148,12 @@ local function panel(r, fill, border, rounded)
   }
 end
 
+-- Forward-declared: setColor is defined below with the other gated writers,
+-- and setPanel runs every frame with colours that are almost always the same.
+local setColor
 local function setPanel(p, fill, border)
-  setp(p.fill,   { color = fill })
-  setp(p.border, { color = border })
+  setColor(p.fill, fill)
+  setColor(p.border, border)
 end
 
 -- setp's table is built by the caller, so the change gate above saves the LVGL
@@ -169,11 +176,20 @@ local function setTextColor(obj, text, color)
   setp(obj, { text = text, color = color })
 end
 
-local function setColor(obj, color)
+function setColor(obj, color)
   if not obj then return end
   local st = SHADOW[obj]
   if st and st.color == color then return end
   setp(obj, { color = color })
+end
+
+-- A gauge's fill: its top, height and colour, which move together and mostly
+-- not at all from one frame to the next.
+local function setGauge(obj, y, h, color)
+  if not obj then return end
+  local st = SHADOW[obj]
+  if st and st.y == y and st.h == h and st.color == color then return end
+  setp(obj, { y = y, h = h, color = color })
 end
 
 -- The sensor map's middle column carries a width as well, because a folded row
@@ -982,11 +998,10 @@ local function updateTopBar()
     -- 2S: 7.0V empty, 8.4V full.
     local pct = math.max(0, math.min(1, (tx - 7.0) / 1.4))
     local fh = math.floor((V.txGeom.h - 4) * pct)
-    setp(V.txFill, { y = V.txGeom.y + V.txGeom.h - 2 - fh,
-                     h = math.max(1, fh),
-                     color = fh <= 0 and Theme.track
-                             or (pct > 0.5 and Theme.lime
-                                 or (pct > 0.25 and Theme.warn or Theme.crit)) })
+    setGauge(V.txFill, V.txGeom.y + V.txGeom.h - 2 - fh, math.max(1, fh),
+             fh <= 0 and Theme.track
+             or (pct > 0.5 and Theme.lime
+                 or (pct > 0.25 and Theme.warn or Theme.crit)))
     setNumber(V.txText, tx, "%.1f", "--")
   else
     setHidden(V.txFill, true, Theme.track)
@@ -1004,8 +1019,8 @@ local function updateLeftColumn()
   if pct then
     local g = V.barGeom
     local fh = math.floor(g.h * math.max(0, math.min(100, pct)) / 100)
-    setp(V.barFill, { y = g.y + g.h - fh, h = math.max(1, fh),
-                      color = fh <= 0 and Theme.track or Theme.batteryColor(pct) })
+    setGauge(V.barFill, g.y + g.h - fh, math.max(1, fh),
+             fh <= 0 and Theme.track or Theme.batteryColor(pct))
   else
     setHidden(V.barFill, true, Theme.track)
   end

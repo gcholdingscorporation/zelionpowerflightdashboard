@@ -22,6 +22,35 @@ local function run(ZD, seconds, opts)
   end
 end
 
+H.group("state: slow roles")
+
+H.test("a slow role is read every half second, a fast one every pass", function()
+  -- Temperatures and the like are read on every fifth pass (Roles.defs, slow)
+  -- to save a sixth of every sampling pass. Current is not, and must never
+  -- lag; the temperature may, but only by half a second.
+  local ZD = fresh(function()
+    Mock.addSensor("Curr", 2, 40)
+    Mock.addSensor("Tesc", 11, 60)
+  end)
+  run(ZD, 0.3)
+  H.eq(ZD.State.num("escTemperature"), 60, "read on the first pass")
+  Mock.setSensor("Curr", 55)
+  Mock.setSensor("Tesc", 90)
+  run(ZD, 0.1)
+  H.eq(ZD.State.num("current"), 55, "current on the very next pass")
+  run(ZD, 0.5)
+  H.eq(ZD.State.num("escTemperature"), 90, "the temperature within half a second")
+end)
+
+H.test("every role a pilot needs without delay stays fast", function()
+  local ZD = fresh()
+  for _, role in ipairs({ "headspeed", "packVoltage", "cellVoltage", "current",
+                          "becVoltage", "armFlags", "escStatus", "linkQuality",
+                          "rssi1", "rssi2", "governor", "throttle" }) do
+    H.falsy(ZD.Roles.defs[role].slow, role .. " must be read every pass")
+  end
+end)
+
 H.group("state: arming")
 
 H.test("ARM bit 0 set means armed", function()
