@@ -1,45 +1,52 @@
-A red band across the floor of the battery tile, for the two things on the
-screen that are about what you do next rather than about the helicopter: the
-flight still being written to the card, and a pack number nobody has looked at.
+A lighter widget. Nothing on the screen changes, nothing in the flight log
+changes, and every feature from 1.15.0 is still there: the IR line, the landing
+band, the link fix, the log safety from 1.14.1 and the SCREEN diagnostic.
 
-## The 45 second wait is now visible, and audible
+## Less for the radio to load
 
-A flight is written 45 seconds after you land, so `end_cell` is a rested
-voltage rather than one still climbing. Switch the radio off inside that window
-and the flight is gone. Until now the only sign the window existed was the
-three rising notes at the end of it.
+`main.lua` is 130 KB instead of 306 KB. The comments that explain the code live
+in the source on GitHub; the radio threw them away when it compiled the file
+anyway, after reading every byte of them off the card. The build checks that the
+shipped file compiles to exactly the same program as the commented one before it
+will write it.
 
-The band now counts it down - **KEEP POWER ON 38s** - and a **double beep every
-ten seconds** says it is still running, for when the radio is under your arm and
-the screen is pointing at the ground. The beep is a single high note, well clear
-of the pitches the alerts use, so "not finished" cannot be mistaken for "something
-is wrong". The three rising notes still mean what they have always meant: the
-flight is on the card and the radio can go off.
+## Less work per frame
 
-## And it says when the pack number has not been checked
+Measured on a desktop copy of the radio's Lua, with a real config, a 200-flight
+log and a 44-sensor model, against EdgeTX's limit of 20,000 instructions for
+one widget call:
 
-Nothing in telemetry knows which pack is on the aircraft, so the number is
-yours to set - and the commonest way a log row goes wrong is that it was not
-set, so the last flight's number rides into the next row and every per-pack
-comparison built on the log quietly averages two packs together.
+| | 1.15.0 | 1.16.0 |
+|---|---|---|
+| Average frame in flight | 3,560 | 2,670 |
+| Heaviest frame in flight | 9,900 | 6,100 |
+| Heaviest frame just after the screen is built | 10,750 | 6,400 |
+| Typical frame on the ground | 1,750 | 500 |
+| Opening the sensor map | 12,500 | 12,500 |
 
-The band now reads **CHECK PACK 3**, with the number in it, so one glance is the
-whole check. It appears on the ground, with a pack plugged in, when the number
-has not been moved since the last flight ended - and it clears the moment you
-set it. A radio that comes on with the number still at last session's value gets
-it too, because the option comes back from the model file holding whatever it
-held when the radio went off.
+How:
 
-If you have never set a pack number, nothing changes: you are not keeping a pack
-series, the log's `pack` column is honestly blank, and the band stays away. A box
-that is up every time the radio comes on is a box that stops being read.
+- **The sensor search and the sensor reading no longer share a frame.** The
+  search for new sensors runs once a second at power-on, then every 15 seconds,
+  and it used to land on top of a full reading of every sensor.
+- **The screen is redrawn only when something new arrived.** Readings come in
+  every 100 ms and the radio refreshes every 50 ms, so every other redraw was
+  drawing the same screen again.
+- **Six slow-moving readings are taken every half second instead of every
+  100 ms:** ESC and MCU temperature, transmitter battery, cell count, ESC
+  vendor and battery profile. Voltage, current, headspeed, BEC, arm state, ESC
+  faults, link quality and RSSI are still read every time.
 
-The three footnotes under the band (MIN, SAG, mAh) stand down while it is up and
-come straight back after. Nothing else on the dashboard moves.
+What you might notice: an ESC temperature can show up to half a second later
+than before. Nothing else.
+
+Screen speed (frames per second) is set by EdgeTX, not by the widget, so don't
+expect it to change. What changes is how much of the radio's time the widget
+uses.
 
 ## Install
 
-`ZelionDash-1.15.0.zip`, `WIDGETS` folder onto the card, **delete `main.luac`**.
+`ZelionDash-1.16.0.zip`, `WIDGETS` folder onto the card, **delete `main.luac`**.
 
 `sensors.cfg` is yours and is never shipped; the reference config is in the zip
 as `sensors.cfg.example`.
