@@ -530,6 +530,20 @@ function Mock.installRf2(opts)
     end,
     useApi = function(name)
       if opts.failUseApi then error("no such api: " .. tostring(name)) end
+      Mock.rf2UseApi = (Mock.rf2UseApi or 0) + 1
+      if name == "mspStatus" then
+        return {
+          -- Queued, not answered: Mock.rf2Reply() delivers it, the way RF
+          -- Tool's queue does some frames later.
+          getStatus = function(callback, param)
+            Mock.rf2StatusSent = (Mock.rf2StatusSent or 0) + 1
+            local q = _G.rf2.mspQueue
+            q.messageQueue[#q.messageQueue + 1] = {
+              command = 101, callback = callback, param = param,
+            }
+          end,
+        }
+      end
       if name ~= "mspFlightStats" then return nil end
       return {
         read = function(callback, param)
@@ -541,7 +555,30 @@ function Mock.installRf2(opts)
       }
     end,
   }
+  if not opts.noQueue then
+    _G.rf2.mspQueue = {
+      messageQueue = {},
+      isProcessed = function(self) return #self.messageQueue == 0 end,
+    }
+  end
+  Mock.rf2StatusSent = 0
+  Mock.rf2UseApi = 0
   return _G.rf2
+end
+
+-- Answers every queued MSP_STATUS with these arming-disable flags, or drops
+-- them unanswered when flags is nil (a link that never replies).
+function Mock.rf2Reply(flags)
+  local q = _G.rf2 and _G.rf2.mspQueue
+  if not q then return end
+  local msgs = q.messageQueue
+  q.messageQueue = {}
+  if flags == nil then return end
+  for _, m in ipairs(msgs) do
+    if m.command == 101 and m.callback then
+      m.callback(m.param, { armingDisableFlags = flags })
+    end
+  end
 end
 
 function Mock.removeRf2()

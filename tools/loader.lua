@@ -16,6 +16,7 @@ Loader.MODULES = {
   "sensors",
   "rf2",
   "state",
+  "arming",
   "alerts",
   "flighttime",
   "packhealth",

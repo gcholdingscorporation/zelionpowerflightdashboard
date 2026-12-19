@@ -137,9 +137,11 @@ local function heldPeak(invert, switchValue)
       flying()
       Mock.addSensor("SH", nil, switchValue)
     end)
+  -- Parked: hold is only granted with the rotor stopped (State.rotorStopped).
+  Mock.setSensor("Hspd", 0)
   Mock.advanceSeconds(0.2)
-  widgetDef.refresh(widget)
-  Mock.setSensor("Hspd", 2150)          -- a new peak, if it is allowed through
+  settle(widgetDef, widget)
+  Mock.setSensor("Curr", 96)            -- a new peak, if it is allowed through
   Mock.advanceSeconds(0.5)
   settle(widgetDef, widget)
   return Mock.lvglText()
@@ -169,22 +171,22 @@ end)
 
 H.test("held normally, the peak stops moving", function()
   local text = heldPeak(0, 1024)
-  H.falsy(string.find(text, "MAX 2150", 1, true), "frozen while held")
+  H.falsy(string.find(text, "MAX 96", 1, true), "frozen while held")
 end)
 
 H.test("not held, the peak follows", function()
   local text = heldPeak(0, -1024)
-  H.truthy(string.find(text, "MAX 2150", 1, true))
+  H.truthy(string.find(text, "MAX 96", 1, true))
 end)
 
 H.test("inverted, the far end of the switch is what holds", function()
   local text = heldPeak(1, -1024)
-  H.falsy(string.find(text, "MAX 2150", 1, true), "held, the other way round")
+  H.falsy(string.find(text, "MAX 96", 1, true), "held, the other way round")
 end)
 
 H.test("inverted, the near end no longer holds", function()
   local text = heldPeak(1, 1024)
-  H.truthy(string.find(text, "MAX 2150", 1, true))
+  H.truthy(string.find(text, "MAX 96", 1, true))
 end)
 
 H.group("build: RF Tool reaches the screen")
@@ -1389,6 +1391,106 @@ end)
 -- most instructions any callback after the landing took. `rested` sits the
 -- pack on the ground first, so the row records the resting voltages its cell
 -- count is worked out from - without them a craft-less row matches nothing.
+H.group("build: the KSE-inspired additions")
+
+local function has(text) return string.find(Mock.lvglText(), text, 1, true) end
+
+H.test("the header names the PID and rate banks the FC is flying", function()
+  local def, widget = boot(800, 480, {}, function()
+    flying(); Mock.addSensor("PID#", nil, 2); Mock.addSensor("RTE#", nil, 1)
+  end)
+  settle(def, widget)
+  H.truthy(has("PID 2 / RTE 1"), "roomy header spells it out")
+
+  def, widget = boot(480, 320, {}, function()
+    flying(); Mock.addSensor("PID#", nil, 3); Mock.addSensor("RTE#", nil, 2)
+  end)
+  settle(def, widget)
+  H.truthy(has("P3 / R2"), "tight header abbreviates")
+
+  def, widget = boot(800, 480, {}, function()
+    flying(); Mock.addSensor("PID#", nil, 2)
+  end)
+  settle(def, widget)
+  H.falsy(has("PID 2"), "half a pair is not shown")
+end)
+
+H.test("the header still fits with the banks on it", function()
+  for _, size in ipairs({ {800, 480}, {480, 320} }) do
+    local def, widget = boot(size[1], size[2], { TimeTimer = 3 }, function()
+      flying(); Mock.addSensor("PID#", nil, 6); Mock.addSensor("RTE#", nil, 6)
+    end)
+    settle(def, widget)
+    assertSensorMapFits(size[1] .. "x" .. size[2] .. " header")
+  end
+end)
+
+H.test("Profile is a named drop-down, Auto first", function()
+  local def = loadDist()
+  local found
+  for _, o in ipairs(def.options) do if o[1] == "Profile" then found = o end end
+  H.truthy(found, "the option exists")
+  H.eq(found[2], 10, "CHOICE, not a number box")
+  H.eq(found[3], 1, "defaults to the first entry")
+  H.eq(found[4][1], "Auto"); H.eq(found[4][2], "Rotorflight")
+  H.eq(found[4][3], "OMPHOBBY OSF03")
+end)
+
+H.test("the drop-down's 1-based value picks the right profile", function()
+  local cases = { [1] = "auto", [2] = "Rotorflight", [3] = "OMPHOBBY OSF03" }
+  for value, want in pairs(cases) do
+    local def, widget = boot(800, 480, { SensorMap = 1, Profile = value }, flying)
+    settle(def, widget)
+    H.truthy(has(want), "Profile " .. value .. " should read " .. want)
+  end
+  -- A 0 left over from the old number box is not a profile: it is Auto.
+  local def, widget = boot(800, 480, { SensorMap = 1, Profile = 0 }, flying)
+  settle(def, widget)
+  H.truthy(has("auto"), "an old 0 falls back to Auto")
+end)
+
+H.test("a hold refused mid-air says so on the strip", function()
+  local def, widget = boot(800, 480, { HoldSwitch = "SH" }, function()
+    flying(); Mock.addSensor("SH", nil, 1024)
+  end)
+  settle(def, widget)
+  H.truthy(has("HOLD IGNORED: ROTOR TURNING"), "the refusal is visible")
+  Mock.setSensor("Hspd", 0)
+  Mock.advanceSeconds(0.5)
+  settle(def, widget)
+  H.falsy(has("HOLD IGNORED"), "and goes once the head has stopped")
+end)
+
+H.test("an arming refusal from the FC is named on the strip", function()
+  local SWITCH, THROTTLE = 2 ^ 26, 2 ^ 7
+  local def, widget = boot(800, 480, {}, function()
+    flying(); Mock.addSensor("ARMD", nil, SWITCH + THROTTLE)
+  end)
+  Mock.setSensor("Hspd", 0); Mock.setSensor("Gov", 0)
+  Mock.advanceSeconds(1)
+  settle(def, widget)
+  H.truthy(has("NO ARM: THROTTLE"), "the reason is on the strip")
+  Mock.setSensor("ARMD", THROTTLE)        -- switch back off: no attempt now
+  Mock.advanceSeconds(1)
+  settle(def, widget)
+  H.falsy(has("NO ARM"), "only while the pilot is trying to arm")
+end)
+
+H.test("the sensor map recaps the last flight after landing", function()
+  local def, widget = boot(800, 480, { SensorMap = 1 }, function()
+    flying(); Mock.addSensor("Watt", nil, 3800); Mock.addSensor("Vbec", nil, 7.8)
+  end)
+  H.falsy(has("-- LAST FLIGHT --"), "nothing before a flight")
+  for _ = 1, 400 do Mock.advanceSeconds(0.1); def.refresh(widget, 0, nil) end
+  Mock.setSensor("Hspd", 0); Mock.setSensor("Curr", 0); Mock.setSensor("Gov", 0)
+  for _ = 1, 100 do Mock.advanceSeconds(0.1); def.refresh(widget, 0, nil) end
+  H.truthy(has("-- LAST FLIGHT --"), "the recap appears at the landing")
+  H.truthy(has("1850 rpm"), "headspeed max")
+  H.truthy(has("3.8 kW"), "peak power")
+  H.truthy(has("7.80 V"), "lowest BEC")
+  assertSensorMapFits("recap")
+end)
+
 local function landingCost(rowFor, rested)
   Mock.reset(); Mock.removeRf2()
   Mock.state.lcdW, Mock.state.lcdH = 800, 480

@@ -93,6 +93,12 @@ and the real layout says more: you can see the widget is alive, laid out, and
 waiting on named values. Removing it also removed the only screen-to-screen
 transition, which is where an emergency-mode reboot used to live.
 
+The header carries the model name, the flight timer in the middle, and — when
+the model sends Rotorflight's `PID#` and `RTE#` sensors (95 and 96) — the PID
+and rate banks the flight controller is flying, `PID 2 / RTE 1` (`P2 / R1` on a
+TX15). A bank switched by mistake is otherwise invisible until the heli flies
+differently. With either sensor missing the space stays empty.
+
 A mid-flight telemetry dropout blanks the live value but keeps the session
 peak — blanking everything at exactly the wrong moment would be worse than
 showing a reading that has stopped moving.
@@ -102,15 +108,18 @@ showing a reading that has stopped moving.
 The **Profile** option in the widget settings says what class of helicopter
 this is:
 
-| Value | Profile | For |
-|---|---|---|
-| `0` | Auto *(default)* | works it out from pack voltage |
-| `1` | Rotorflight | 6S 1800 mAh and up |
-| `2` | OMPHOBBY OSF03 | 200-size, 2S–3S |
+| Choice | For |
+|---|---|
+| Auto *(default)* | works it out from pack voltage |
+| Rotorflight | 6S 1800 mAh and up |
+| OMPHOBBY OSF03 | 200-size, 2S–3S |
 
-It's a number rather than a name because EdgeTX widget options have no list
-type. The resolved name is shown on the sensor map instead, along with whether
-it was set or detected.
+It is a drop-down of names (EdgeTX's `CHOICE` option type). Before 1.17.0 it
+was a number box, 0 to 2. **Upgrading resets it to Auto once**: EdgeTX throws
+away a stored option whose type has changed, so an old number can never be read
+as the wrong profile, but a pilot who had set one needs to pick it again. The
+resolved name is shown on the sensor map, along with whether it was set or
+detected.
 
 Telemetry can tell the dashboard that the current is 300 A. It cannot tell it
 whether that is a Tuesday or a bad frame — that depends entirely on the
@@ -145,14 +154,22 @@ voltage and capacity as out of range — the windows doing exactly their job,
 aimed at the wrong aircraft.
 
 Note the split is really by size and pack rather than by firmware — Rotorflight
-runs 200-size helis too. A Rotorflight 200 wants profile `2`, and Auto picks
-that correctly.
+runs 200-size helis too. A Rotorflight 200 wants OMPHOBBY OSF03, and Auto
+picks that correctly.
 
 Anything you set in `sensors.cfg` beats the profile.
 
 ## Sensor diagnostics
 
 ![The sensor map](docs/screens/tx16s-sensormap.png)
+
+After a landing the sensor map also carries a **last-flight recap** under
+`-- LAST FLIGHT --`: when it landed, the pack number, flight time, top
+headspeed and tail speed, lowest cell and pack voltage, peak and average
+current, peak power, hottest ESC, mAh used and what was left, lowest BEC,
+worst link quality and the pack's IR. Only the readings the model actually
+sends are listed. It stays until the next flight lands — the main screen's
+MIN/MAX figures reset when you arm again, and this is the copy that does not.
 
 Turn on **Show Sensor Map** in the widget settings. It lists every telemetry **role** the dashboard knows
 about, which sensor on your model got bound to it, and how that binding
@@ -229,7 +246,28 @@ of telemetry. Those three rules are what stop a cell sagging across the line
 under load from alarming on every rotor beat.
 
 They sound while another screen is in front, and the **Hold Switch** silences
-them.
+them — **but only once the rotor has stopped.** A hold switch flicked by
+mistake in the air would otherwise mute a low-cell or a hot-ESC call for the
+rest of the flight. Proof comes from, in order: headspeed below the flying
+threshold; failing that, the governor reading OFF or IDLE; failing that, the
+flight controller's own ARM flag. With none of those the hold is refused and
+the bottom strip says `HOLD IGNORED: NO ROTOR DATA`; with the head still
+turning it says `HOLD IGNORED: ROTOR TURNING`. A model with no telemetry at all
+is granted the hold, since there is nothing to alarm on.
+
+With the hold switch on, the governor alert also stops treating `THR-OFF` and
+`AUTOROT` as faults — those are what a deliberate cut looks like — so a landing
+does not buzz while the head spools down. `LOST-HS` still alarms.
+
+### Why it will not arm
+
+If the flight controller refuses to arm, the bottom strip names the reason, for
+example `NO ARM: THROTTLE, GOVERNOR`. It appears only while the arm switch is
+on and arming is refused — Rotorflight's own "the pilot tried" flag — so it is
+never a standing message on the ground. The reason comes from the `ARMD`
+telemetry sensor (Rotorflight sensor 91, *Arming Disable Flags*) when the model
+sends it; otherwise from RF Tool, asked about once a second while disarmed and
+only when its queue is idle. With neither, nothing is shown.
 
 **ENTER on the sensor map** sounds one on demand — that is the pre-flight
 check that the volume is up and the haptic is on. It speaks the live cell
@@ -496,8 +534,8 @@ when the rotor stops and held back until the pack has recovered.
 this is the one place the widget trades reliability for data, and a radio
 switched off inside that window loses the flight. Everything else is handled —
 telemetry dropping, the pack being unplugged, the next flight starting — but a
-power switch cannot be caught. The sensor map shows `HOLDING a landing for its
-rested voltage` while it waits.
+power switch cannot be caught. The sensor map shows `HOLDING - keep power on`
+while it waits.
 
 The tone is synthesised rather than played from a file, for the same reason
 nothing else here ships a `.wav`: which system sounds exist depends on the
@@ -613,7 +651,7 @@ and so on) and a fresh one started.
 
 ## Rotorflight RF Tool integration (optional)
 
-If Rotorflight's **RF Tool** widget is installed, ZelionDash uses it for two
+If Rotorflight's **RF Tool** widget is installed, ZelionDash uses it for three
 things telemetry alone cannot provide:
 
 - **Flight count and total airtime from the flight controller itself**, rather
@@ -625,6 +663,8 @@ things telemetry alone cannot provide:
   the flight controller, not the radio link, so it never sounds the link
   alert: that comes from link quality alone. A flight controller that is not
   Rotorflight reads `RF2 DISCONNECTED` while flying perfectly well.
+- **Why arming is refused**, when the model does not send the `ARMD` sensor —
+  see [Why it will not arm](#why-it-will-not-arm).
 
 This is entirely optional — with RF Tool absent the dashboard is fully
 functional and says nothing about it. Flight controller data is requested only
@@ -755,6 +795,10 @@ different and — for a widget that runs unattended with a helicopter in the air
 - **StacyDash** — Kyle Stacy. The session min/max convention throughout this
   dashboard is StacyDash's idea: a peak that happened while you were looking at
   the helicopter is still on the screen when you look down.
+- **KSE Dashboards** — Kyle Stacy. Five ideas in 1.17.0 came from comparing
+  against it: a hold switch that wants proof the rotor has stopped, a
+  last-flight recap, the PID and rate banks in the header, the profile as a
+  drop-down, and naming why arming is refused. Ideas only; no code was copied.
 
 ### EdgeTX
 
@@ -790,7 +834,11 @@ Read from the [Rotorflight source](https://github.com/rotorflight):
   reads the same whether the flight controller computed it or the widget did.
 - Governor state codes 0–9 (`OFF`, `IDLE`, `SPOOLUP`, `RECOVERY`, `ACTIVE`,
   `THR-OFF`, `LOST-HS`, `AUTOROT`, `BAILOUT`, `BYPASS`).
-- The CRSF custom telemetry sensor set, including `Bat%` at sensor id 0x1014.
+- The CRSF custom telemetry sensor set, including `Bat%` at sensor id 0x1014,
+  `ARMD` (91), `PID#` (95) and `RTE#` (96). The profile numbers are sent
+  1-based, as Configurator shows them.
+- `src/main/fc/runtime_config.c` — the arming-disable flag names, bits 0–26,
+  and `ARMSWITCH` (bit 26) meaning the switch is on while arming is refused.
 - **RF Tool** and its `rf2` global — `registerWidget`, `useApi`, `apiVersion`,
   `modelName` — with `MSP_FLIGHT_STATS` requiring MSP API 12.09 or newer.
   Rotorflight's own `RfStats` example widget is the model for how a third-party

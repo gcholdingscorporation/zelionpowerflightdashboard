@@ -258,16 +258,61 @@ H.test("a dropout gets its settle time back on reconnect", function()
   H.truthy(#Mock.played > 0)
 end)
 
-H.test("the hold switch silences them", function()
-  -- Hold means the pilot is deliberately parked with the model powered.
-  -- Freezing the extremes but not the alarms would make hold unusable.
-  local ZD = fresh(function() flying(3.20) end)
-  for _ = 1, 200 do
+local function runHeld(ZD, seconds)
+  for _ = 1, math.floor(seconds * 10) do
     Mock.advanceSeconds(0.1)
     ZD.State.service(Mock.state.time, { hold = true })
     ZD.Alerts.service(Mock.state.time)
   end
+end
+
+H.test("the hold switch silences them with the rotor stopped", function()
+  -- Hold means the pilot is deliberately parked with the model powered.
+  -- Freezing the extremes but not the alarms would make hold unusable.
+  local ZD = fresh(function()
+    flying(3.20)
+    Mock.setSensor("Hspd", 0)
+  end)
+  runHeld(ZD, 20)
   H.eq(#Mock.played, 0)
+end)
+
+H.test("the hold switch does not silence them with the rotor turning", function()
+  -- A hold switch knocked in flight, or mapped round the wrong way, used to
+  -- take every alarm with it.
+  local ZD = fresh(function() flying(3.20) end)
+  runHeld(ZD, 20)
+  H.truthy(#Mock.played > 0, "a low cell in the air is still called")
+end)
+
+H.test("a throttle cut on the hold switch does not sound the governor alarm", function()
+  -- The pilot caused THR-OFF; the head is still coasting, so hold itself is not
+  -- granted yet, and the governor alarm used to be what it was silencing.
+  local ZD = fresh(function()
+    flying(3.90)
+    Mock.addSensor("Gov", nil, 5)          -- THR-OFF
+  end)
+  runHeld(ZD, 20)
+  H.falsy(ZD.Alerts.fired.governor)
+  H.eq(#Mock.played, 0)
+end)
+
+H.test("losing headspeed on the hold switch still does", function()
+  local ZD = fresh(function()
+    flying(3.90)
+    Mock.addSensor("Gov", nil, 6)          -- LOST-HS: not the pilot's doing
+  end)
+  runHeld(ZD, 20)
+  H.truthy(ZD.Alerts.fired.governor)
+end)
+
+H.test("a throttle cut without the hold switch still does", function()
+  local ZD = fresh(function()
+    flying(3.90)
+    Mock.addSensor("Gov", nil, 5)
+  end)
+  run(ZD, 20)
+  H.truthy(ZD.Alerts.fired.governor)
 end)
 
 H.test("turning them off turns them off", function()

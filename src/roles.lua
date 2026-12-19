@@ -60,6 +60,7 @@ Roles.order = {
   "current", "capacity", "power",
   "becVoltage", "escTemperature", "mcuTemperature",
   "governor", "armFlags", "throttle", "batteryProfile",
+  "pidProfile", "rateProfile", "armDisable",
   "escSignature", "escStatus",
   "linkQuality", "rssi1", "rssi2",
   "txVoltage", "flightMode",
@@ -169,6 +170,29 @@ Roles.defs = {
     label = "Battery profile",
     names = { "BAT#", "Bat#", "Prof" },
     min = 0, max = 99, int = true, slow = true,
+  },
+
+  -- Which PID and rate bank the flight controller is flying, both 1-based
+  -- (Rotorflight sensors 95 and 96, src/main/telemetry/sensors.c returns the
+  -- index + 1). Shown in the header so the bank a profile switch picked can be
+  -- checked before lift-off rather than discovered after it.
+  pidProfile = {
+    label = "PID profile",
+    names = { "PID#", "Pid#" },
+    min = 1, max = 6, int = true, slow = true,
+  },
+  rateProfile = {
+    label = "Rate profile",
+    names = { "RTE#", "Rte#" },
+    min = 1, max = 6, int = true, slow = true,
+  },
+  -- Rotorflight's arming-disable flags (sensor 91, a 32-bit field): the reasons
+  -- the flight controller is refusing to arm. Read only to explain a refusal
+  -- on the ground; see Arming.
+  armDisable = {
+    label = "Arming blocks",
+    names = { "ARMD", "Armd" },
+    min = 0, max = 4294967295, int = true, slow = true,
   },
 
   linkQuality = {

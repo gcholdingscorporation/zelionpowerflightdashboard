@@ -396,12 +396,18 @@ local function buildTopBar()
   local nameW = roomy and 260 or 150
   V.modelName = label(L.c.pad, L.top.y + (roomy and 5 or 4), nameW, "",
                       F.tiny, Theme.ink)
-  local timerX = L.c.pad + nameW + 10
+  -- The clock is centred on the screen in a box only as wide as it needs, so
+  -- the PID and rate banks can sit between it and the signal bars.
+  local timerW = roomy and 110 or 90
+  local timerX = math.floor((L.w - timerW) / 2)
   V.timer = label(timerX, L.top.y + math.floor((L.c.topH - fh(F.small)) / 2),
-                  L.w - timerX * 2, "", F.small, Theme.ink, ALIGN_CENTER)
+                  timerW, "", F.small, Theme.ink, ALIGN_CENTER)
 
   -- Signal bars, then the TX battery glyph at the far right.
   local barsX = L.w - L.c.pad - (L.class == "roomy" and 200 or 128)
+  local bankX = timerX + timerW + 4
+  V.banks = label(bankX, L.top.y + (roomy and 5 or 4), barsX - 8 - bankX, "",
+                  F.tiny, Theme.steel, ALIGN_RIGHT)
   local step  = L.class == "roomy" and 10 or 8
   local unit  = L.class == "roomy" and 6 or 5
   local baseY = L.class == "roomy" and 30 or 22
@@ -977,8 +983,25 @@ local function irText(landed, prev)
   return t
 end
 
+-- The flight controller's PID and rate banks, from PID# and RTE#. Both or
+-- neither: one bank on its own invites reading the missing one as "same as
+-- before", which is the mistake this is here to catch.
+local function banksText(pid, rate)
+  if L.class == "roomy" then
+    return string.format("PID %d / RTE %d", pid, rate)
+  end
+  return string.format("P%d / R%d", pid, rate)
+end
+
 local function updateTopBar()
   setText(V.modelName, RF2.craftName or State.modelName or Host.modelName())
+  local pid, pidOk = State.get("pidProfile")
+  local rate, rateOk = State.get("rateProfile")
+  if pidOk and rateOk then
+    setLazy(V.banks, math.floor(pid), math.floor(rate), banksText)
+  else
+    setText(V.banks, "")
+  end
   -- Whole seconds, so the ten-or-so frames inside one do not rebuild it.
   setLazy(V.timer, math.floor(State.flightSeconds or 0), nil, clockText)
 
@@ -1179,6 +1202,24 @@ local function updateStrip()
   if #active > 0 then
     setText(V.tagline, "")
     setTextColor(V.link, "ALERT: " .. string.upper(table.concat(active, " + ")), Theme.crit)
+    return
+  end
+  -- Next, a hold switch that is on but not holding. It is either on in the
+  -- air - knocked, or mapped the wrong way round - or on a setup with nothing
+  -- to say the rotor has stopped; in both cases the alarms are still live and
+  -- the pilot thinks they are not.
+  if State.holdRefused then
+    setText(V.tagline, "")
+    setTextColor(V.link, "HOLD IGNORED: " .. string.upper(State.holdRefused),
+                 Theme.warn)
+    return
+  end
+  -- Then why the flight controller just refused to arm, which only shows
+  -- after the switch has been flipped (see Arming).
+  local Arming = ZD.Arming
+  if Arming and Arming.text and not State.armed then
+    setText(V.tagline, "")
+    setTextColor(V.link, Arming.text, Theme.warn)
     return
   end
   -- The landed reading runs into the middle of the strip on the wide screen,
